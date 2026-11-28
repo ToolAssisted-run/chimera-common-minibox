@@ -114,8 +114,10 @@ rm -rf "$work"
 
 # What of libgcc still uses x18 is listed, not refused: a core links only the
 # members it references, and check-wbx.sh fails an image that pulled one in.
+# Each member is headed "addtf3.o:  file format ..." by GNU objdump and
+# "libgcc.a(addtf3.o):  file format ..." by LLVM's (macOS).
 left="$(objdump -d --no-show-raw-insn "$out" 2>/dev/null | awk -v re="$x18_re" '
-	/^[^ ]+\.o:/ { obj = $1; sub(/:$/, "", obj) }
+	/file format/ { obj = $1; sub(/:$/, "", obj); sub(/^.*\(/, "", obj); sub(/\)$/, "", obj); next }
 	/\t/ { ins = $0; sub(/^[^\t]*\t/, "", ins); gsub(/<[^>]*>/, "", ins); sub(/\/\/.*/, "", ins); if (ins ~ re) n[obj] = 1 }
 	END { for (o in n) printf " %s", o }')"
 echo "build-libgcc-tf: $out: libgcc $V, quad-precision members rebuilt with the guest's flags:$replaced"
