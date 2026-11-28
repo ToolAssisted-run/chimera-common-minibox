@@ -224,6 +224,38 @@ touch @5@
     )
     waterbox_gxx_include = waterbox_sysroot / 'include' / 'c++' / gcc_version
   endif
+
+  # -------------------------------------------------------------------------
+  # aarch64: the guest's libgcc. x18 is not the guest's (MACHINE-SPEC,
+  # "aarch64"), and the compiler's own libgcc, built for Linux, uses it in its
+  # quad-precision routines, which musl's strtod, scanf and printf reach. So
+  # the compiler's libgcc.a is installed in the sysroot with those members
+  # rebuilt from the same version's source with the guest's flags; the specs
+  # search the sysroot first (source/guest/build-libgcc-tf.sh says the rest).
+  # The GCC source is the tarball the libstdc++ build fetches: after it, when
+  # there is one, so the two never download it at once. x86-64 has no x18,
+  # and links the compiler's libgcc as before.
+  # -------------------------------------------------------------------------
+  waterbox_libgcc = []
+  if host_machine.cpu_family() == 'aarch64'
+    libgcc_tarballs = meson.current_build_dir() / 'gcc-source'
+    libgcc_after = []
+    if waterbox_cpp_guest
+      libgcc_tarballs = cpp_dir
+      libgcc_after = [waterbox_libstdcxx]
+    endif
+    waterbox_libgcc = custom_target('libgcc-tf',
+      input: waterbox_musl_gcc,
+      output: 'libgcc-tf.stamp',
+      depends: libgcc_after,
+      depend_files: files('source/guest/build-libgcc-tf.sh'),
+      console: true,
+      command: [find_program('sh'), meson.current_source_dir() / 'source' / 'guest' / 'build-libgcc-tf.sh',
+        waterbox_guest_cc, '@INPUT@', libgcc_tarballs,
+        waterbox_sysroot / 'lib' / 'libgcc.a', '@OUTPUT@'] + waterbox_cpu_flags + waterbox_common_flags,
+      build_by_default: true,
+    )
+  endif
 endif
 
 subdir('source/guest')   # exposes the waterbox_guest_* variables (guest .wbx build)
