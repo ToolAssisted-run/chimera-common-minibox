@@ -27,6 +27,8 @@
 set -eu
 cc="$1" musl_gcc="$2" tarballs="$3" out="$4" stamp="$5"
 shift 5
+# a path without a slash would be looked up in PATH, not where it is
+case "$musl_gcc" in */*) ;; *) musl_gcc="./$musl_gcc" ;; esac
 
 ar="ar"
 case "$cc" in *-gcc) ar="${cc%gcc}ar" ;; esac
