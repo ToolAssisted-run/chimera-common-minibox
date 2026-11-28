@@ -61,6 +61,9 @@ waterbox_emulibc_ct = custom_target('emulibc.c.o',
   input: waterbox_emulibc_dir / 'emulibc.c',
   output: 'emulibc.c.o',
   command: [waterbox_musl_gcc, '-c', waterbox_guest_cflags, '-std=c11', '-o', '@OUTPUT@', '@INPUT@'],
+  # every guest link takes emulibc, so the sysroot's libgcc (aarch64) is in
+  # place before any of them
+  depends: waterbox_libgcc,
   build_by_default: true,
 )
 waterbox_emulibc_obj = waterbox_emulibc_ct

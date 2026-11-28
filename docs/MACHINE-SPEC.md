@@ -803,7 +803,9 @@ Windows), so the aarch64 machine keeps clear of what those OSes disagree on:
 - **x18 is not the guest's.** It is the platform register: Linux lends it to
   code, Windows keeps the thread's TEB in it, and macOS zeroes it when it
   likes. Guest code is built with `-ffixed-x18` (the guest kit's flags and its
-  musl-gcc specs) and must neither read nor write it.
+  musl-gcc specs, and the quad-precision routines of the sysroot's libgcc,
+  `source/guest/build-libgcc-tf.sh`) and must neither read nor write it.
+  `check-wbx.sh` fails a linked aarch64 image that does.
 - **TPIDR_EL0 is not the guest's either.** macOS writes the CPU number into
   it at every context switch, so nothing the guest leaves there survives. The
   guest's thread pointer is instead the 8-byte word at `0x36ef0000000`, 256

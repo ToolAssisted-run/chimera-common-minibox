@@ -88,12 +88,32 @@ libstdc++ is Copyright (c) the Free Software Foundation, licensed **GPL-3.0 with
 the GCC Runtime Library Exception**. That exception exists precisely for this use:
 it permits linking the runtime into programs under any license, provided they are
 compiled with a compliant compiler (GCC, as here). So a C++ core linking
-libstdc++ does **not** become GPL. This is the only GPL-family component miniBox
-touches; everything else is MIT / public domain / Apache-2.0. Full text ships in
-the GCC sources (`COPYING3`, `COPYING.RUNTIME`).
+libstdc++ does **not** become GPL. It and GCC's libgcc (below), which every
+guest links, are the only GPL-family components miniBox touches; everything
+else is MIT / public domain / Apache-2.0. Full text ships in the GCC sources
+(`COPYING3`, `COPYING.RUNTIME`).
 
 A C++ core that wants to avoid it entirely can stay freestanding (no STL,
 `-fno-exceptions -fno-rtti -nostdlib++`), which needs no C++ runtime at all.
+
+### libgcc's quad-precision routines (aarch64) - LGPL-2.1+ with a linking exception, GPL-3.0 WITH GCC Runtime Library Exception
+
+Every guest links the compiler's libgcc. On aarch64,
+`source/guest/build-libgcc-tf.sh` fetches the GCC source matching the guest
+compiler (the same tarball as the libstdc++ build) and compiles **only**
+libgcc's quad-precision soft-fp routines (`libgcc/soft-fp`, with
+`libgcc/config/aarch64/sfp-machine.h` and `include/longlong.h`) with the
+guest's flags, so that they leave x18 alone. They replace the members of the
+same names in a copy of the compiler's own `libgcc.a`, installed in the guest
+sysroot. Nothing from GCC is vendored in this repository; the extracted files
+are deleted once the archive is built.
+
+Guests linked these routines from the compiler's libgcc before; only the flags
+they are compiled with change. The soft-fp files are the GNU C Library's,
+LGPL-2.1-or-later with the FSF's added permission to link the compiled file
+into any program and distribute that without restriction; `sfp-machine.h` and
+`longlong.h` are GCC's, GPL-3.0 with the GCC Runtime Library Exception, as
+libstdc++ above. Neither makes a core that links them GPL or LGPL.
 
 ### LLVM libc++ / libc++abi / libunwind / compiler-rt - Apache-2.0 WITH LLVM exception
 

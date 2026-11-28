@@ -67,6 +67,30 @@ if [ "$fscount" -ne 0 ]; then
 	exit 1
 fi
 
+# ---- x18 (aarch64) ---------------------------------------------------------
+# x18 is not the guest's (MACHINE-SPEC, "aarch64"): Linux lends it to code,
+# Windows keeps the thread's TEB in it, and macOS zeroes it when it likes. So
+# guest code is built with -ffixed-x18 - the kit's flags, musl, libstdc++ and,
+# for the quad-precision routines musl's strtod, scanf and printf reach, the
+# sysroot's libgcc (build-libgcc-tf.sh). Anything that still reads or writes
+# x18 or w18 runs on Linux and computes something else, or crashes, elsewhere:
+# a library built without the flag, hand-written assembly, another member of
+# the compiler's libgcc. A linked aarch64 image is checked: an archive holds
+# members no core may link, and those are only refused once one is linked.
+if readelf -hW "$wbx" 2>/dev/null | grep -q 'Machine:.*AArch64' && [ "$has_tls_segment" != "skip" ]; then
+	# operands only: what <...> and // add (symbol names, comments) is not a register
+	x18="$(objdump -d --no-show-raw-insn "$wbx" 2>/dev/null | awk '
+		/^[0-9a-f]+ <.*>:$/ { fn = $2; sub(/^</, "", fn); sub(/>:$/, "", fn); next }
+		/\t/ { ins = $0; sub(/^[^\t]*\t/, "", ins); gsub(/<[^>]*>/, "", ins); sub(/\/\/.*/, "", ins)
+		       if (ins ~ /(^|[^a-z0-9_])[xw]18([^0-9a-z_]|$)/) n[fn]++ }
+		END { for (f in n) printf "  %6d  %s\n", n[f], f }' | sort -rn)"
+	if [ -n "$x18" ]; then
+		echo "check-wbx: $wbx uses x18, which is not the guest's (Windows keeps its TEB there, macOS zeroes it) - build with -ffixed-x18:" >&2
+		echo "$x18" | head -40 >&2
+		exit 1
+	fi
+fi
+
 # ---- the red zone ----------------------------------------------------------
 # A guest may be interrupted by a dirty-tracking fault at any instruction, and
 # on Windows the exception is delivered onto the guest's own stack, where the
@@ -105,4 +129,4 @@ if [ -n "$redzone" ]; then
 	exit 1
 fi
 
-echo "check-wbx: $wbx clean (no TLS symbols, no %fs accesses, nothing below rsp)"
+echo "check-wbx: $wbx clean (no TLS symbols, no %fs accesses, nothing below rsp, no x18 on aarch64)"

@@ -63,6 +63,8 @@ bootstrap step.
 
 ```
 meson setup build/meson-linux            # builds musl, the host, and the guests
+# (on aarch64 it also fetches the GCC source matching the guest compiler, for
+# the guest's libgcc: its quad-precision routines must leave x18 alone)
 meson test  -C build/meson-linux
 # C++ cores (optional): also builds libstdc++ for the guest (~75 CPU-seconds,
 # fetches the GCC source matching the host compiler; see docs/ATTRIBUTION.md)
