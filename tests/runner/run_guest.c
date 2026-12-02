@@ -940,6 +940,170 @@ static void guest_deaths_are_survived(const char *path) {
 	free(state.buf);
 }
 
+/* ---- the functions kit (waterbox_functions.h, Chimera issue 711) ----------
+ * kit-functions.wbx registers add, echo, refuse, big, bump and peek. The
+ * requests are written into the buffer FunctionRequestBuffer names, as
+ * Chimera writes them, and the answers read where FunctionRequest says. A
+ * function that only reads leaves the savestate as it was, byte for byte;
+ * bump changes it; the functions still answer after a state is loaded. */
+typedef uintptr_t (MB_GUEST_ABI *fnreq_fn)(int32_t);
+typedef struct { uint8_t b[80 * 1024]; size_t n; } fnreq;
+static void fq_u8(fnreq *q, uint8_t v) { q->b[q->n++] = v; }
+static void fq_u32(fnreq *q, uint32_t v) { for (int i = 0; i < 4; i++) fq_u8(q, (uint8_t)(v >> (8 * i))); }
+static void fq_u64(fnreq *q, uint64_t v) { for (int i = 0; i < 8; i++) fq_u8(q, (uint8_t)(v >> (8 * i))); }
+static void fq_begin(fnreq *q, uint8_t format, const char *name, uint8_t argc) {
+	q->n = 0; fq_u8(q, format);
+	const size_t n = strlen(name);
+	fq_u8(q, (uint8_t)n); fq_u8(q, (uint8_t)(n >> 8));
+	memcpy(q->b + q->n, name, n); q->n += n;
+	fq_u8(q, argc);
+}
+static void fq_int(fnreq *q, int64_t v) { fq_u8(q, 1); fq_u64(q, (uint64_t)v); }
+static void fq_data(fnreq *q, uint8_t type, const void *p, uint32_t n) { fq_u8(q, type); fq_u32(q, n); memcpy(q->b + q->n, p, n); q->n += n; }
+static uint32_t fa_u32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint64_t fa_u64(const uint8_t *p) { return (uint64_t)fa_u32(p) | (uint64_t)fa_u32(p + 4) << 32; }
+/* the call: the answer (its status at [4], its count at [5]), null for none */
+static const uint8_t *fn_call(mb_host *h, const fnreq *q, uint32_t *len) {
+	*len = 0;
+	const uintptr_t at = ((fnreq_fn)proc(h, "FunctionRequestBuffer"))((int32_t)q->n);
+	if (at == 0) return NULL;
+	memcpy((void *)at, q->b, q->n);
+	const uintptr_t a = ((fnreq_fn)proc(h, "FunctionRequest"))((int32_t)q->n);
+	if (a == 0) return NULL;
+	*len = fa_u32((const uint8_t *)a);
+	return (const uint8_t *)a;
+}
+static void fn_state(mb_host *h, membuf *m) {
+	mb_return r;
+	m->len = m->pos = 0;
+	wbx_save_state(h, mem_write, (uintptr_t)m, &r);
+	CHECK(!r.error_message[0]);
+}
+static bool fn_same(const membuf *a, const membuf *b) { return a->len == b->len && memcmp(a->buf, b->buf, a->len) == 0; }
+
+static int functions_flow(const char *path) {
+	mb_return r;
+	mb_host *h = make_host(path, 0xABCD);
+	wbx_activate_host(h, &r);
+	CHECK(((init_fn)proc(h, "Init"))() == 1);
+	seal_and_activate(h);
+	STAGE("functions kit: calls");
+	fnreq *q = calloc(1, sizeof *q);
+	uint32_t n;
+	const uint8_t *a;
+	membuf before = {0}, after = {0}, again = {0};
+	fn_state(h, &before);
+	fn_state(h, &again);
+	CHECK(fn_same(&before, &again));   /* the control: two states of one machine */
+
+	/* add(2, 40): one whole number */
+	fq_begin(q, 1, "add", 2); fq_int(q, 2); fq_int(q, 40);
+	a = fn_call(h, q, &n);
+	CHECK(a && n == 15 && a[4] == 0 && a[5] == 1 && a[6] == 1 && (int64_t)fa_u64(a + 7) == 42);
+
+	/* echo: every type comes back as it went, the nil at the end not given */
+	{
+		const double d = -1.5; uint64_t bits; memcpy(&bits, &d, sizeof bits);
+		fq_begin(q, 1, "echo", 6);
+		fq_int(q, -5);
+		fq_u8(q, 2); fq_u64(q, bits);
+		fq_u8(q, 3); fq_u8(q, 1);
+		fq_data(q, 4, "hi", 2);
+		fq_data(q, 5, "\0\xff", 2);
+		fq_u8(q, 0);
+		a = fn_call(h, q, &n);
+		CHECK(a && a[4] == 0 && a[5] == 6);
+		if (a && a[5] == 6) {
+			const uint8_t *v = a + 6;
+			CHECK(v[0] == 1 && (int64_t)fa_u64(v + 1) == -5); v += 9;
+			CHECK(v[0] == 2 && fa_u64(v + 1) == bits); v += 9;
+			CHECK(v[0] == 3 && v[1] == 1); v += 2;
+			CHECK(v[0] == 4 && fa_u32(v + 1) == 2 && memcmp(v + 5, "hi", 2) == 0); v += 7;
+			CHECK(v[0] == 5 && fa_u32(v + 1) == 2 && memcmp(v + 5, "\0\xff", 2) == 0); v += 7;
+			CHECK(v[0] == 1 && fa_u64(v + 1) == 5); v += 9;
+			CHECK((uint32_t)(v - a) == n);
+		}
+		/* a nil between two is an argument */
+		fq_begin(q, 1, "echo", 3); fq_int(q, 1); fq_u8(q, 0); fq_int(q, 2);
+		a = fn_call(h, q, &n);
+		CHECK(a && a[4] == 0 && a[5] == 4 && a[15] == 0 && a[25] == 1 && fa_u64(a + 26) == 3);
+	}
+
+	/* refused, with its key and its argument */
+	fq_begin(q, 1, "refuse", 0);
+	a = fn_call(h, q, &n);
+	CHECK(a && a[4] == 1 && a[5] == 1 && a[6] == 4 && fa_u32(a + 7) == 18 && memcmp(a + 11, "kit.test_refused\x1f" "7", 18) == 0);
+
+	/* no such function */
+	fq_begin(q, 1, "nope", 0);
+	a = fn_call(h, q, &n);
+	CHECK(a && n == 6 && a[4] == 3 && a[5] == 0);
+
+	/* requests the kit cannot read: another format, cut short, a byte too
+	 * many, an unknown type, a bool that is neither, 17 arguments, no name,
+	 * a name past 64 */
+	{
+		fnreq *bad = calloc(1, sizeof *bad);
+		fq_begin(bad, 2, "add", 0);
+		a = fn_call(h, bad, &n); CHECK(a && n == 6 && a[4] == 2);
+		fq_begin(bad, 1, "add", 2); fq_int(bad, 1); fq_int(bad, 2); bad->n -= 3;
+		a = fn_call(h, bad, &n); CHECK(a && a[4] == 2);
+		fq_begin(bad, 1, "add", 1); fq_int(bad, 1); fq_u8(bad, 0);
+		a = fn_call(h, bad, &n); CHECK(a && a[4] == 2);
+		fq_begin(bad, 1, "add", 1); fq_u8(bad, 9);
+		a = fn_call(h, bad, &n); CHECK(a && a[4] == 2);
+		fq_begin(bad, 1, "echo", 1); fq_u8(bad, 3); fq_u8(bad, 2);
+		a = fn_call(h, bad, &n); CHECK(a && a[4] == 2);
+		fq_begin(bad, 1, "echo", 17); for (int i = 0; i < 17; i++) fq_int(bad, i);
+		a = fn_call(h, bad, &n); CHECK(a && a[4] == 2);
+		fq_begin(bad, 1, "", 0);
+		a = fn_call(h, bad, &n); CHECK(a && a[4] == 2);
+		char longName[66]; memset(longName, 'a', 65); longName[65] = 0;
+		fq_begin(bad, 1, longName, 0);
+		a = fn_call(h, bad, &n); CHECK(a && a[4] == 2);
+		free(bad);
+	}
+
+	/* the buffers: a request past the kit's 64 KiB has nowhere to go; an
+	 * answer past its 1 MiB does not fit, and says so with no values */
+	CHECK(((fnreq_fn)proc(h, "FunctionRequestBuffer"))(64 * 1024) != 0);
+	CHECK(((fnreq_fn)proc(h, "FunctionRequestBuffer"))(64 * 1024 + 1) == 0);
+	CHECK(((fnreq_fn)proc(h, "FunctionRequestBuffer"))(-1) == 0);
+	fq_begin(q, 1, "big", 1); fq_int(q, 1000);
+	a = fn_call(h, q, &n);
+	CHECK(a && n == 6 + 5 + 1000 && a[4] == 0 && a[5] == 1 && a[6] == 5 && fa_u32(a + 7) == 1000 && a[11] == 0xAB && a[1010] == 0xAB);
+	fq_begin(q, 1, "big", 1); fq_int(q, 2 * 1024 * 1024);
+	a = fn_call(h, q, &n);
+	CHECK(a && n == 6 && a[4] == 4 && a[5] == 0);
+
+	/* peek reads; none of the calls above changed the machine */
+	fq_begin(q, 1, "peek", 0);
+	a = fn_call(h, q, &n);
+	CHECK(a && a[4] == 0 && a[5] == 2 && fa_u64(a + 7) == 5 && a[15] == 4 && memcmp(a + 20, "counter", 7) == 0);
+	fn_state(h, &after);
+	CHECK(fn_same(&before, &after));
+
+	/* bump writes: the state is another one, and loading the first puts the
+	 * counter back, with the functions still there */
+	fq_begin(q, 1, "bump", 1); fq_int(q, 3);
+	a = fn_call(h, q, &n);
+	CHECK(a && a[4] == 0 && fa_u64(a + 7) == 8);
+	fn_state(h, &after);
+	CHECK(!fn_same(&before, &after));
+	before.pos = 0;
+	wbx_load_state(h, mem_read, (uintptr_t)&before, &r);
+	CHECK(!r.error_message[0]);
+	fq_begin(q, 1, "peek", 0);
+	a = fn_call(h, q, &n);
+	CHECK(a && a[4] == 0 && fa_u64(a + 7) == 5);
+
+	free(q); free(before.buf); free(after.buf); free(again.buf);
+	wbx_destroy_host(h, &r);
+	if (fails == 0) printf("run_guest: all checks passed\n");
+	else printf("run_guest: %d checks FAILED\n", fails);
+	return fails ? 1 : 0;
+}
+
 int main(int argc, char **argv) {
 	if (argc > 2 && strcmp(argv[1], "--abort-child") == 0) return abort_child(argv[2]);
 	if (argc > 2 && strcmp(argv[1], "--stop") == 0) return stop_flow(argv[2]);
@@ -953,6 +1117,7 @@ int main(int argc, char **argv) {
 #endif
 	if (argc > 2 && strcmp(argv[1], "--v3") == 0) return v3_flow(argv[2], false);
 	if (argc > 2 && strcmp(argv[1], "--v3-kit0") == 0) return v3_flow(argv[2], true);
+	if (argc > 2 && strcmp(argv[1], "--functions") == 0) return functions_flow(argv[2]);
 	if (argc > 3 && strcmp(argv[1], "--dies") == 0) return dies_starting_or_sealing(argv[2], argv[3]);
 	if (argc > 2 && strcmp(argv[1], "--probe-off") == 0) {
 		/* Probe forced off before anything initializes: the FSGSBASE

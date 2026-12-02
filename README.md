@@ -40,7 +40,9 @@ docs/ATTRIBUTION.md has the full component-by-component breakdown.
   (`waterbox_settings.h`), its file slots (`waterbox_slots.h`) and its windows
   in Chimera (`waterbox_windows.h`: Chimera's window requests answered, and
   ready-made Export Save Data, CPU Registers, Trace Logger and Surface Viewer
-  windows built on a core's exports). `source/guest/windows/` holds those
+  windows built on a core's exports) and its own Lua functions in Chimera
+  (`waterbox_functions.h`: the functions a package declares, called by name
+  with typed values). `source/guest/windows/` holds those
   windows' designs and texts, and `add-windows.py`, which puts them in a
   package for the exports its core.wbx has.
 - `extern/` - external/vendored libraries: `musl` (the guest libc, vendored

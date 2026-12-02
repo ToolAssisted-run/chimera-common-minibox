@@ -131,3 +131,25 @@ test('conformance-v3-kit0', run_guest,
   suite: 'system',
   timeout: 180,
 )
+
+# The functions kit (waterbox_functions.h, Chimera issue 711): a core's own
+# Lua functions. A guest of six functions, built as a C core with -std=c11
+# and every implicit declaration an error, answers the requests run_guest
+# writes as Chimera does: the values of every type, a refusal, a function
+# it does not have, the requests it cannot read, an answer too big; reads
+# leave the savestate as it was, a write changes it.
+kit_functions_wbx = custom_target('kit-functions.wbx',
+  input: 'kit-functions.c',
+  output: 'kit-functions.wbx',
+  # the kit is a header: a change to it builds the guest again
+  depend_files: files('../../source/guest/include/waterbox_functions.h'),
+  command: [
+    waterbox_guest_link + [waterbox_musl_gcc], waterbox_guest_cflags, waterbox_guest_ldflags,
+    '-std=c11', '-Werror=implicit-function-declaration', '-o', '@OUTPUT@', '@INPUT@', waterbox_emulibc_obj, '-lgcc',
+  ],
+)
+test('conformance-kit-functions', run_guest,
+  args: ['--functions', kit_functions_wbx],
+  suite: 'system',
+  timeout: 60,
+)
