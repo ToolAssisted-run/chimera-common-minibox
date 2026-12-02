@@ -411,13 +411,15 @@ static int wbx_sd_copy(int32_t i, wbx_out *f, uint32_t *crc_out, int64_t size)
 static void wbx_le16(wbx_out *f, uint32_t v) { const unsigned char b[2] = {(unsigned char)(v & 0xFF), (unsigned char)((v >> 8) & 0xFF)}; wbx_out_put(f, b, 2); }
 static void wbx_le32(wbx_out *f, uint32_t v) { wbx_le16(f, v & 0xFFFF); wbx_le16(f, v >> 16); }
 
-/* One file as it is, more in a zip of them stored as they are, as Chimera's
- * own Export Save Data wrote them (so a project's save data slot takes it) */
+/* Always a zip of the files, one file too, each stored as it is under the
+ * core's own name (Chimera issue 716, owner, 2026-12-02): the zip may be named
+ * anything, and a project's save data slot opens it and gives the core each
+ * file under the name it exported, which a core that takes only its own
+ * names needs. Before, one file was written as it is. */
 static int wbx_sd_write(wbx_out *f)
 {
 	const int32_t n = WBX_CORE(GetSaveDataFileCount)();
 	if (n <= 0) { wbx_window_error("kit.savedata.none"); return -1; }
-	if (n == 1) return wbx_sd_copy(0, f, NULL, WBX_CORE(GetSaveDataFileSize)(0)) == 0 ? 0 : (wbx_window_error("kit.savedata.not_written"), -1);
 	uint32_t offsets[256], crcs[256];
 	int32_t count = n < 256 ? n : 256;
 	for (int32_t i = 0; i < count; i++)
@@ -478,11 +480,11 @@ static int wbx_sd_get(wbx_json *o)
 	wbx_json_int(o, n);
 	wbx_json_raw(o, ",\"last\":");
 	wbx_json_str(o, wbx_sd_last);
-	/* the name the dialog suggests: the one file's own, else a zip */
-	const char *one = n == 1 ? WBX_CORE(GetSaveDataFileName)(0) : NULL;
-	const char *slash = one ? strrchr(one, '/') : NULL;
+	/* the name the dialog suggests: the game's and the date and time, which
+	 * Chimera puts in for {game} and {date} (an older Chimera shows the
+	 * braces as they are) */
 	wbx_json_raw(o, ",\"suggested\":");
-	wbx_json_str(o, one ? (slash ? slash + 1 : one) : "savedata.zip");
+	wbx_json_str(o, "{game} {date}.zip");
 	wbx_json_raw(o, "}");
 	return 0;
 }

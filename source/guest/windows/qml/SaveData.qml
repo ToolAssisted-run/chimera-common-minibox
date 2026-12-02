@@ -4,8 +4,8 @@ import QtQuick.Layouts
 
 /* Export Save Data, the miniBox kit's (waterbox_windows.h, kit.savedata): the
  * save files the machine holds now, and Export..., which asks Chimera's own
- * dialog for the file to write. One file is written as it is, more as a zip of
- * them, which a project's save data slot takes back. */
+ * dialog for the file to write: a zip of them, one file too, which a project's
+ * save data slot takes back (Chimera issue 716). */
 Item {
 	implicitWidth: 440
 	implicitHeight: 260
@@ -34,7 +34,7 @@ Item {
 				text: texts["kit.savedata.export"]
 				enabled: core.count > 0
 				onClicked: files.choose("export", "write", texts["kit.savedata.title"],
-					core.count > 1 ? [texts["kit.savedata.filter_zip"], texts["kit.common.all_files"]] : [texts["kit.common.all_files"]],
+					[texts["kit.savedata.filter_zip"], texts["kit.common.all_files"]],
 					core.suggested)
 			}
 			Label {
