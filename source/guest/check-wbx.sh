@@ -67,6 +67,45 @@ if [ "$fscount" -ne 0 ]; then
 	exit 1
 fi
 
+# ---- return-address signing (aarch64) --------------------------------------
+# A return address signed with pointer authentication carries a signature made
+# with a key the host picks for each process: left in guest memory, it is a
+# different number in the next process, and the same movie saves different
+# states (MACHINE-SPEC, "aarch64"; Chimera issue 721). Guest code is built
+# without it, and wbx-tp-rewrite.py makes nops of what a library built
+# elsewhere brings (the distribution's libgcc), so a linked image has none.
+# This is the check that the image went through that step, and that a stray
+# object was not built with -mbranch-protection. An object or archive is
+# checked too, and is expected to fail when it was built with signing.
+if readelf -hW "$wbx" 2>/dev/null | grep -q 'Machine:.*AArch64'; then
+	dis=""
+	entry="$(readelf -hW "$wbx" 2>/dev/null | awk '/Entry point address/ { print $4; exit }')"
+	for tool in objdump aarch64-linux-gnu-objdump aarch64-elf-objdump; do
+		# (an objdump for another CPU says it cannot disassemble, and fails)
+		if command -v "$tool" >/dev/null 2>&1 &&
+			"$tool" -d --start-address="$entry" --stop-address="$((entry + 4))" "$wbx" >/dev/null 2>&1; then
+			dis="$tool"
+			break
+		fi
+	done
+	[ -n "$dis" ] || { echo "check-wbx: no objdump here reads aarch64 code ($wbx)" >&2; exit 1; }
+	# paciasp and the others, by name or as the hint they are (hint #7, #8,
+	# #10, #12, #14 and #24-#31), and the forms outside the hint space
+	signed="$("$dis" -d --no-show-raw-insn "$wbx" 2>/dev/null | awk '
+		/^[0-9a-f]+ <.*>:$/ { fn = $2; next }
+		$2 ~ /^(pac|aut)(ia|ib|da|db|iz|dz)/ || $2 ~ /^(xpac|pacga$|reta|bra|blra|ldra|ereta)/ ||
+		($2 == "hint" && $3 ~ /^#0x(7|8|a|c|e|18|19|1a|1b|1c|1d|1e|1f)$/) { n[fn]++ }
+		END { for (f in n) printf "  %6d  %s\n", n[f], f }' | sort -rn)"
+	if [ -n "$signed" ]; then
+		total="$(echo "$signed" | awk '{ s += $1 } END { print s }')"
+		echo "check-wbx: $wbx has $total pointer-authentication instructions (return-address signing) - link it through wbx-tp-rewrite.py, and build guest code with -mbranch-protection=none:" >&2
+		echo "$signed" | head -40 >&2
+		[ "$(echo "$signed" | wc -l)" -gt 40 ] && echo "  ... $(echo "$signed" | wc -l) symbols in all" >&2
+		exit 1
+	fi
+	unsigned=", no return-address signing"
+fi
+
 # ---- the red zone ----------------------------------------------------------
 # A guest may be interrupted by a dirty-tracking fault at any instruction, and
 # on Windows the exception is delivered onto the guest's own stack, where the
@@ -105,4 +144,4 @@ if [ -n "$redzone" ]; then
 	exit 1
 fi
 
-echo "check-wbx: $wbx clean (no TLS symbols, no %fs accesses, nothing below rsp)"
+echo "check-wbx: $wbx clean (no TLS symbols, no %fs accesses, nothing below rsp${unsigned:-})"

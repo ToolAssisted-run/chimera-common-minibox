@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Point an aarch64 guest's thread-pointer reads at the machine's slot; list
-an x86-64 guest's, for a host that patches them.
+"""Point an aarch64 guest's thread-pointer reads at the machine's slot, and
+take return-address signing out of it; list an x86-64 guest's thread-pointer
+reads, for a host that patches them.
 
 An aarch64 machine keeps the guest's thread pointer in the word at
 0x36ef0000000, not in TPIDR_EL0 (MACHINE-SPEC, "aarch64"): macOS writes the CPU
@@ -28,10 +29,32 @@ they are. An `mrs xzr, tpidr_el0` reads nothing and becomes a nop.
 `msr tpidr_el0, xN` is refused: the guest sets its thread pointer through the
 host (set_thread_area), and one written to the register would be lost.
 
+Return-address signing (pointer authentication). Ubuntu builds the
+libraries that come with its gcc for aarch64 so that each function that
+saves its return address signs it (`paciasp` on the way in, `autiasp` on the
+way out) - libgcc among them, which every aarch64 guest links: musl's long
+double arithmetic is libgcc's (__addtf3, __multf3 and the others, which
+printf calls for a floating-point number), and so is the C++ unwinder. The
+signature is made with a key the host's kernel picks for each process, so a
+signed return address left in the guest's memory is a different number in
+another process, and two runs of the same movie save different states
+(Chimera issue 721: one byte on a thread's stack). Everything miniBox
+compiles is built with -mbranch-protection=none, but no flag reaches a
+library that comes already built. So each pointer-authentication instruction
+in the hint space still in the image - paciasp, autiasp, pacibsp, autibsp,
+paciaz, autiaz, pacibz, autibz, pacia1716, pacib1716, autia1716, autib1716,
+xpaclri - becomes a nop. A CPU without pointer authentication runs exactly
+those as nops (that is why they are in the hint space), and code built this
+way must work on such a CPU, so the image runs as it would on one, on every
+aarch64 host. The other pointer-authentication instructions (retaa, braa,
+ldraa, pacia xN and the rest) stop such a CPU, and an image with one is
+refused: it was built for a newer CPU than the machine's
+(-march=armv8.3-a or later).
+
 Code is told from data by the image's mapping symbols ($x, $d) where it has
 them, else every word of an executable section counts as code. An image
-already rewritten (it has .wbx_tp) is left alone, so a build may run this
-twice.
+already rewritten (it has .wbx_tp) keeps its trampolines, so a build may run
+this twice.
 
 x86-64: a guest with thread locals reaches them through %fs, which an Intel
 Mac gives a program no way to set. The image is not changed; it gains a
@@ -72,6 +95,24 @@ PT_TLS = 7
 MRS_TPIDR = 0xD53BD040           # mrs xN, tpidr_el0 (| N)
 MSR_TPIDR = 0xD51BD040           # msr tpidr_el0, xN (| N)
 NOP = 0xD503201F
+# pointer authentication in the hint space (hint #n is NOP | n << 5): xpaclri 7,
+# pacia1716 8, pacib1716 10, autia1716 12, autib1716 14, paciaz 24, paciasp 25,
+# pacibz 26, pacibsp 27, autiaz 28, autiasp 29, autibz 30, autibsp 31
+PAC_HINTS = frozenset(NOP | n << 5 for n in (7, 8, 10, 12, 14, 24, 25, 26, 27, 28, 29, 30, 31))
+
+
+def pac_other(word):
+    """The pointer-authentication instruction outside the hint space that
+    word is, or None. A CPU without pointer authentication cannot run these."""
+    if word & 0xFFFF0000 == 0xDAC10000:
+        return "pacia/autia/xpaci"   # and every key, modifier and data form
+    if word & 0xFE1FF800 == 0xD61F0800:
+        return "braa/blraa/retaa"    # and the b-key and zero-modifier forms
+    if word & 0xFF200400 == 0xF8200400:
+        return "ldraa/ldrab"
+    if word & 0xFFE0FC00 == 0x9AC03000:
+        return "pacga"
+    return None
 
 EHDR = struct.Struct("<16sHHIQQQIHHHHHH")
 PHDR = struct.Struct("<IIQQQQQQ")   # type, flags, offset, vaddr, paddr, filesz, memsz, align
@@ -268,32 +309,48 @@ def main(argv):
 
     already = any(sec_name(sh) == SECTION for sh in shdrs)
 
-    sites, writes = [], []
+    sites, writes, signing, refused = [], [], [], []
     for i in code:
         sh = shdrs[i]
         addr, off, size = sh[3], sh[4], sh[5]
-        for k in range(0, size - size % 4, 4):
-            word = struct.unpack_from("<I", image, off + k)[0]
+        for k, (word,) in enumerate(struct.iter_unpack("<I", image[off:off + size - size % 4])):
+            if word >> 24 not in (0xD5, 0xDA, 0xD6, 0xD7, 0xF8, 0x9A):   # none of the below
+                continue
             top = word & ~0x1F
-            if top != MRS_TPIDR and top != MSR_TPIDR:
-                continue
-            if not is_code(i, addr + k):
-                continue
-            if top == MSR_TPIDR:
-                writes.append(addr + k)
-            else:
-                sites.append((addr + k, off + k, word & 0x1F))
+            if top == MRS_TPIDR or top == MSR_TPIDR:
+                if not is_code(i, addr + 4 * k):
+                    continue
+                if top == MSR_TPIDR:
+                    writes.append(addr + 4 * k)
+                else:
+                    sites.append((addr + 4 * k, off + 4 * k, word & 0x1F))
+            elif word in PAC_HINTS:
+                if is_code(i, addr + 4 * k):
+                    signing.append(off + 4 * k)
+            elif pac_other(word) and is_code(i, addr + 4 * k):
+                refused.append(f"{addr + 4 * k:#x} ({pac_other(word)})")
 
     if writes:
         fail(f"{name}: writes TPIDR_EL0 at " + ", ".join(hex(a) for a in writes[:8])
              + " - an aarch64 guest sets its thread pointer through the host (set_thread_area)")
+    if refused:
+        fail(f"{name}: {len(refused)} pointer-authentication instruction(s) a CPU without it cannot run, at "
+             + ", ".join(refused[:8]) + " - built for a newer CPU than the machine's (-march=armv8.3-a or later)")
+    # (the hint-space ones: see the top)
+    for foff in signing:
+        struct.pack_into("<I", image, foff, NOP)
+    unsigned = f"{len(signing)} return-address signing instruction(s) made nops" if signing else None
+
+    def finish(what):
+        write_out(image, "; ".join(w for w in (unsigned, what) if w) or None)
+
     if already:
         if sites:
             fail(f"{name}: has {SECTION} but still reads TPIDR_EL0 at " + ", ".join(hex(a) for a in sites[:8]))
-        write_out(image, None)
+        finish(None)
         return
     if not sites:
-        write_out(image, "reads no thread pointer; unchanged")
+        finish("reads no thread pointer" if signing else "reads no thread pointer; unchanged")
         return
 
     loads = [p for p in phdrs if p[0] == PT_LOAD]
@@ -341,7 +398,7 @@ def main(argv):
         tramp += struct.pack("<III", a, ldr_x(reg, reg), back)
         struct.pack_into("<I", image, foff, there)
     if not tramp:
-        write_out(image, f"{len(sites)} empty thread-pointer read(s) made nops")
+        finish(f"{len(sites)} empty thread-pointer read(s) made nops")
         return
 
     if in_room:
@@ -405,9 +462,9 @@ def main(argv):
 
     EHDR.pack_into(image, 0, ident, e_type, e_machine, e_version, e_entry, e_phoff, new_shoff, e_flags,
                    e_ehsize, e_phentsize, len(phdrs), e_shentsize, len(shdrs), e_shstrndx)
-    write_out(image, f"{len(sites)} thread-pointer read(s) now read {TP_SLOT:#x} "
-                     f"({len(tramp)} bytes of trampolines at {seg_addr:#x}, "
-                     f"{'in the room in the code' if in_room else 'in a segment of their own'})")
+    finish(f"{len(sites)} thread-pointer read(s) now read {TP_SLOT:#x} "
+           f"({len(tramp)} bytes of trampolines at {seg_addr:#x}, "
+           f"{'in the room in the code' if in_room else 'in a segment of their own'})")
 
 
 if __name__ == "__main__":

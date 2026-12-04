@@ -827,6 +827,22 @@ Windows), so the aarch64 machine keeps clear of what those OSes disagree on:
     they are. An `msr tpidr_el0` in guest code is refused.
   - So a rewritten aarch64 image contains no TPIDR_EL0 access at all, and runs
     the same on every OS.
+- **No signed return addresses** (2026-12-04). Pointer authentication signs a
+  return address with a key the host's kernel picks for each process, so a
+  signed address the guest leaves in its memory is a different number in the
+  next process, and the same movie saves different states (Chimera issue 721:
+  one byte on a thread's stack, on GitHub's arm64 runners). Guest code is
+  built with `-mbranch-protection=none` (the guest kit's flags and its
+  musl-gcc specs). A library that comes already built - the distribution's
+  libgcc, which musl's long double arithmetic and the C++ unwinder are - has
+  the signing instructions all the same (Ubuntu builds its libgcc so), so
+  `wbx-tp-rewrite.py` makes a nop of every pointer-authentication instruction
+  in the hint space left in a linked image (`paciasp`, `autiasp` and the
+  others). A CPU without pointer authentication runs those as nops, and code
+  built with them must work on such a CPU, so the image runs as it would on
+  one. An image with one of the other pointer-authentication instructions
+  (`retaa`, `ldraa`, ...), which such a CPU cannot run, is refused at that
+  step, and `check-wbx.sh` refuses an image or object that still has any.
 - **Exported calls, system calls and callbacks** follow AAPCS64: the guest
   calls `guest_syscall` (0x35f00000080) with `blr`, the number in x8 and the
   arguments in x0-x5; on entering an export every vector register reads zero,

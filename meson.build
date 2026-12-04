@@ -76,7 +76,9 @@ if build_guest_toolchain
   #            patches those loads as the image loads (wbx-tp-rewrite.py);
   #   aarch64  the default small model (addressing is pc-relative: any base
   #            works), no return-address signing (keyed per process - a signed
-  #            pointer in a savestate is another pointer in the next process),
+  #            pointer in a savestate is another pointer in the next process;
+  #            what comes built already, libgcc, has it made nops of at the
+  #            link: wbx-tp-rewrite.py),
   #            no outline atomics (they ask the CPU what it has), the
   #            arithmetic of the x86-64 machine: no fused multiply-add, signed
   #            char - and x18 left alone, the platform register Linux lends to

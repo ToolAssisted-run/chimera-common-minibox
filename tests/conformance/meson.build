@@ -153,3 +153,46 @@ test('conformance-kit-functions', run_guest,
   suite: 'system',
   timeout: 60,
 )
+
+# aarch64: return-address signing, which the distribution's libgcc is built
+# with. A signed address is made with a key the host picks for each process,
+# so one left in guest memory is another number in the next process, and the
+# same movie saves different states (MACHINE-SPEC, "aarch64"; Chimera issue
+# 721). The conformance guest is built here WITH signing: its object has
+# signing instructions (check-wbx.sh refuses it, as it must), the linked image
+# has none left (wbx-tp-rewrite.py made them nops), and the guest still passes
+# the conformance run.
+if host_machine.cpu_family() == 'aarch64'
+  guest_signed_obj = custom_target('guest-signed.o',
+    input: 'guest.c',
+    output: 'guest-signed.o',
+    command: [waterbox_musl_gcc, '-c', waterbox_guest_cflags, '-std=c11', '-mbranch-protection=standard',
+      '-o', '@OUTPUT@', '@INPUT@'],
+  )
+  guest_signed_wbx = custom_target('guest-signed.wbx',
+    input: guest_signed_obj,
+    output: 'guest-signed.wbx',
+    command: [
+      waterbox_guest_link + [waterbox_musl_gcc], waterbox_guest_cflags, waterbox_guest_ldflags,
+      '-o', '@OUTPUT@', '@INPUT@', waterbox_emulibc_obj, '-lgcc',
+    ],
+  )
+  test('conformance-signed', run_guest,
+    args: [guest_signed_wbx],
+    suite: 'system',
+    timeout: 120,
+  )
+  # check-wbx.sh reads the code with GNU binutils, which a Mac does not have
+  if host_machine.system() == 'linux'
+    check_wbx = files('../../source/guest/check-wbx.sh')
+    # (refused for that reason, not for another: the message is asked for)
+    test('conformance-signed-object-refused', find_program('sh'),
+      args: ['-c', 'sh "$0" "$1" 2>&1 | grep "pointer-authentication instructions"', check_wbx, guest_signed_obj],
+      suite: 'system',
+    )
+    test('conformance-signed-unsigned', find_program('sh'),
+      args: [check_wbx, guest_signed_wbx],
+      suite: 'system',
+    )
+  endif
+endif
