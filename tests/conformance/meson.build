@@ -126,15 +126,18 @@ guest_v3_local_wbx = custom_target('guest-v3-local.wbx',
     '-std=c11', '-DSPEC_LOCAL_ONLY', '-o', '@OUTPUT@', '@INPUT@', waterbox_emulibc_obj, '-lgcc',
   ],
 )
-test('check-wbx-local-spec', find_program('sh'),
-  args: [files('../../source/guest/check-wbx.sh'), guest_v3_local_wbx],
-  should_fail: true,
-  suite: 'system',
-)
-test('check-wbx-global-spec', find_program('sh'),
-  args: [files('../../source/guest/check-wbx.sh'), guest_v3_wbx],
-  suite: 'system',
-)
+# check-wbx.sh reads the image with GNU binutils, which a Mac does not have
+if host_machine.system() == 'linux'
+  test('check-wbx-local-spec', find_program('sh'),
+    args: [files('../../source/guest/check-wbx.sh'), guest_v3_local_wbx],
+    should_fail: true,
+    suite: 'system',
+  )
+  test('check-wbx-global-spec', find_program('sh'),
+    args: [files('../../source/guest/check-wbx.sh'), guest_v3_wbx],
+    suite: 'system',
+  )
+endif
 
 # The same v3 guest built with a guest kit of no revision: the virtual-time
 # answers of revision 2 must not reach it (MACHINE-SPEC, "Guest kit revisions").
