@@ -510,7 +510,11 @@ block starts at the guest image's lowest loaded page (section 1). Since
   way, so a low image could not be linked;
 
 and in no case over the interop area (0x35f00000000 and the 128 KiB after
-it) or the thread pointer slot. The host refuses any other start when the
+it), the thread pointer slot, or 0x7ffe0000-0x7fff0000, where Windows keeps
+a page of its own (KUSER_SHARED_DATA) in every process: a block over it could
+be made on Linux and never on Windows, so it is made on no host, and the same
+image runs everywhere or nowhere. A low block therefore either ends below
+0x7ffe0000 (about 2 GiB from 0x400000) or starts at 0x7fff0000 or above. The host refuses any other start when the
 guest is loaded, naming the address and the rule; check-wbx.sh refuses the
 same image when it is built.
 
@@ -530,13 +534,21 @@ stacks are often there, and a frontend that runs such a guest keeps the
 range from the start (Chimera's docs/fixed-addresses.md); an x86-64 Mac
 reserves the first 4 GiB of every process, so no low block can be made there.
 
+check-wbx.sh cannot see the layout's sizes (a frontend gives them from the
+core's waterbox.config), so it does not judge the page at 0x7ffe0000: the
+host refuses that when the core is loaded.
+
 Measured, 2026-12-07 (Linux, x86-64): the conformance guest linked at
-0x8040000 passes the whole flow of `conformance-guest` (`conformance-low`);
-linked at 0x8048000 it is refused by the host (`conformance-low-refused`)
-and by check-wbx.sh (`check-wbx-low-0x8048000`); test_memblock checks the
-rule's cases and a block at 0x8040000 that tracks its writes. With the old
-4 GiB rule put back, conformance-low and test_memblock fail; with every low
-start allowed, conformance-low-refused fails.
+0x80000000 passes the whole flow of `conformance-guest` (`conformance-low`);
+linked at 0x8040000 it runs with a small layout and a state comes back
+exactly (`conformance-low-small`), and with a 4 GiB arena it is refused
+(`conformance-low-over-page`); linked at 0x8048000 it is refused by the host
+(`conformance-low-refused`) and by check-wbx.sh (`check-wbx-low-0x8048000`);
+test_memblock checks the rule's cases and a block at 0x8040000 that tracks
+its writes. Broken on purpose: with the old 4 GiB rule put back,
+conformance-low and test_memblock fail; with every low start allowed,
+conformance-low-refused fails. In the Windows 11 VM on jaffanator01:
+see Chimera's design log, "Keeping a core's fixed addresses on Windows".
 
 ## Guest fault forwarding (spec v2.1)
 

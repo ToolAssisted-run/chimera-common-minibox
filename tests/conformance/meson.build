@@ -11,15 +11,27 @@ guest_wbx = custom_target('guest.wbx',
   ],
 )
 
-# Memory below 4 GiB (MACHINE-SPEC section 1, 2026-12-07): the same guest
-# linked at 0x8040000, where a 32-bit Linux program's room would begin, runs
-# the whole flow; linked at 0x8048000 (not a 64 KiB boundary) it is refused
-# by the host and by check-wbx.sh. x86-64 only: an aarch64 guest cannot be
-# linked that far from its thread pointer slot.
+# Memory below 4 GiB (MACHINE-SPEC section 1, 2026-12-07). The whole
+# conformance flow, which makes a block with a 4 GiB arena too, with the
+# guest linked at 0x80000000 (below 4 GiB, past Windows' page at
+# 0x7ffe0000); the guest linked at 0x8040000, where a 32-bit Linux program's
+# room begins, run with a small layout (its block ends below that page) and
+# refused with a 4 GiB arena (its block would cover it); linked at 0x8048000
+# (not a 64 KiB boundary), refused by the host and by check-wbx.sh. x86-64
+# only: an aarch64 guest cannot be linked that far from its thread pointer
+# slot.
 if host_machine.cpu_family() == 'x86_64'
   guest_low_wbx = custom_target('guest-low.wbx',
     input: 'guest.c',
     output: 'guest-low.wbx',
+    command: [
+      waterbox_guest_link + [waterbox_musl_gcc], waterbox_guest_cflags, waterbox_guest_ldflags,
+      '-Wl,-Ttext-segment=0x80000000', '-std=c11', '-o', '@OUTPUT@', '@INPUT@', waterbox_emulibc_obj, '-lgcc',
+    ],
+  )
+  guest_low_8040000_wbx = custom_target('guest-low-0x8040000.wbx',
+    input: 'guest.c',
+    output: 'guest-low-0x8040000.wbx',
     command: [
       waterbox_guest_link + [waterbox_musl_gcc], waterbox_guest_cflags, waterbox_guest_ldflags,
       '-Wl,-Ttext-segment=0x8040000', '-std=c11', '-o', '@OUTPUT@', '@INPUT@', waterbox_emulibc_obj, '-lgcc',
@@ -37,6 +49,16 @@ if host_machine.cpu_family() == 'x86_64'
     args: [guest_low_wbx],
     suite: 'system',
     timeout: 120,
+  )
+  test('conformance-low-small', run_guest,
+    args: ['--low-small', guest_low_8040000_wbx],
+    suite: 'system',
+    timeout: 60,
+  )
+  test('conformance-low-over-page', run_guest,
+    args: ['--low-over-page', guest_low_8040000_wbx],
+    suite: 'system',
+    timeout: 60,
   )
   test('conformance-low-refused', run_guest,
     args: ['--refused', guest_low_unaligned_wbx],

@@ -577,6 +577,12 @@ const char *mb_block_start_refusal(mb_range addr) {
 #endif
 	}
 	if (end < start) return "a block may not wrap the address space";
+	/* Windows maps a page of its own at 0x7ffe0000 in every process
+	 * (KUSER_SHARED_DATA), and nothing can be mapped over it. A block over it
+	 * could be made on Linux and never on Windows, so it is made nowhere: the
+	 * same image runs everywhere or nowhere (measured 2026-12-07 in the
+	 * Windows 11 VM: the only thing held below 8 GiB in a fresh chimera-run.exe) */
+	if (start < 0x7fff0000ull && end > 0x7ffe0000ull) return "a block may not cover 0x7ffe0000-0x7fff0000, where Windows keeps a page of its own in every process";
 	/* the fixed areas: the interop blob (aarch64's slot is 64 KiB past it) and the thread pointer slot */
 	if (start < MB_ORG + 0x20000ull && end > MB_ORG) return "a block may not cover the interop area at 0x35f00000000";
 #ifdef MB_TP_SLOT

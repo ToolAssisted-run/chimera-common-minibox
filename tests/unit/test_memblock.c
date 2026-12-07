@@ -41,6 +41,9 @@ static void test_block_start_rule(void) {
 		{ 0x8048000ull, 0x10000, 0 },            /* below 4 GiB, off a 64 KiB boundary */
 		{ 0x0ull, 0x10000, 0 },                  /* below 64 KiB */
 		{ 0x400000ull, 0x35f00000000ull, 0 },    /* over the interop area */
+		{ 0x3f0000ull, 0x7fbf0000ull, 1 },       /* up to Windows' page at 0x7ffe0000 */
+		{ 0x3f0000ull, 0x7fc00000ull, 0 },       /* over it */
+		{ 0x7fff0000ull, 0x10000, 1 },           /* just past it */
 #else
 		{ 0x400000ull, 0x10000, 0 },             /* aarch64: none below 4 GiB */
 #endif

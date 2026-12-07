@@ -289,6 +289,7 @@ static int refused_flow(const char *guest) {
 		.plain_size = 16u<<20, .mmap_size = 32u<<20,
 	};
 	mb_return r;
+	memset(&r, 0, sizeof r);
 	FILE *f = fopen(guest, "rb");
 	if (!f) { fprintf(stderr, "cannot open %s\n", guest); return 1; }
 	freader fr = { f };
@@ -297,6 +298,68 @@ static int refused_flow(const char *guest) {
 	printf("run_guest: a guest linked at 0x8048000: %s\n", r.error_message[0] ? r.error_message : "(accepted)");
 	CHECK(r.data == 0);
 	CHECK(strstr(r.error_message, "64 KiB boundary") != NULL);
+	if (fails == 0) printf("run_guest: all checks passed\n");
+	else printf("run_guest: %d checks FAILED\n", fails);
+	return fails ? 1 : 0;
+}
+
+/* The conformance guest linked at 0x8040000, where a 32-bit Linux program's
+ * room begins (MACHINE-SPEC, "Memory below 4 GiB"). With a small layout its
+ * block ends below Windows' page at 0x7ffe0000: it starts, runs, and a state
+ * saved and loaded brings it back exactly. With a 4 GiB arena the block
+ * would cover that page, and it is refused, on every host. */
+static int low_flow(const char *guest, bool over_the_page) {
+	mb_memory_layout_template layout = {
+		.sbrk_size = 16u<<20, .sealed_size = 16u<<20, .invis_size = 16u<<20,
+		.plain_size = 16u<<20, .mmap_size = over_the_page ? ((uintptr_t)4 << 30) : (32u<<20),
+	};
+	mb_return r;
+	memset(&r, 0, sizeof r);
+	FILE *f = fopen(guest, "rb");
+	if (!f) { fprintf(stderr, "cannot open %s\n", guest); return 1; }
+	freader fr = { f };
+	wbx_create_host(&layout, "guest-low-0x8040000.wbx", file_read, (uintptr_t)&fr, &r);
+	fclose(f);
+	if (over_the_page) {
+		printf("run_guest: a guest at 0x8040000 with a 4 GiB arena: %s\n", r.error_message[0] ? r.error_message : "(accepted)");
+		CHECK(r.data == 0);
+		CHECK(strstr(r.error_message, "0x7ffe0000") != NULL);
+	} else {
+		CHECK(!r.error_message[0] && r.data != 0);
+		mb_host *h = (mb_host *)r.data;
+		if (!h) { printf("run_guest: a guest at 0x8040000 was refused: %s\n", r.error_message); return 1; }
+		/* the files the guest reads, as make_host mounts them */
+		uint32_t seed = 0xABCD;
+		memreader mr = { (const uint8_t *)&seed, sizeof(seed), 0 };
+		wbx_mount_file(h, "seed", mem_reader, (uintptr_t)&mr, false, &r);
+		static uint8_t disc1[64], disc2[64];
+		for (int i = 0; i < 64; i++) { disc1[i] = (uint8_t)(0x40 + i); disc2[i] = (uint8_t)(0x80 + i); }
+		memreader d1 = { disc1, sizeof disc1, 0 }, d2 = { disc2, sizeof disc2, 0 };
+		wbx_mount_file(h, "disc1", mem_reader, (uintptr_t)&d1, false, &r);
+		wbx_mount_file(h, "disc2", mem_reader, (uintptr_t)&d2, false, &r);
+		wbx_activate_host(h, &r);
+		init_fn Init = (init_fn)proc(h, "Init");
+		step_fn Step = (step_fn)proc(h, "Step");
+		getacc_fn GetAcc = (getacc_fn)proc(h, "GetAcc");
+		CHECK(Init() == 1);
+		seal_and_activate(h);
+		Step(0x11111111);
+		Step(0x22222222);
+		membuf st = { 0 };
+		wbx_save_state(h, mem_write, (uintptr_t)&st, &r);
+		CHECK(!r.error_message[0]);
+		const uint64_t at_save = GetAcc();
+		const uint32_t next = Step(0x33333333);
+		st.pos = 0;
+		wbx_load_state(h, mem_read, (uintptr_t)&st, &r);
+		CHECK(!r.error_message[0]);
+		CHECK(GetAcc() == at_save);
+		CHECK(Step(0x33333333) == next);
+		printf("run_guest: a guest at 0x8040000, its block below 0x7ffe0000: ran, and a state came back exactly\n");
+		free(st.buf);
+		wbx_deactivate_host(h, &r);
+		wbx_destroy_host(h, &r);
+	}
 	if (fails == 0) printf("run_guest: all checks passed\n");
 	else printf("run_guest: %d checks FAILED\n", fails);
 	return fails ? 1 : 0;
@@ -1138,6 +1201,8 @@ int main(int argc, char **argv) {
 	if (argc > 2 && strcmp(argv[1], "--handler-recursion-child") == 0) return handler_recursion_child(argv[2]);
 #endif
 	if (argc > 2 && strcmp(argv[1], "--refused") == 0) return refused_flow(argv[2]);
+	if (argc > 2 && strcmp(argv[1], "--low-small") == 0) return low_flow(argv[2], false);
+	if (argc > 2 && strcmp(argv[1], "--low-over-page") == 0) return low_flow(argv[2], true);
 	if (argc > 2 && strcmp(argv[1], "--v3") == 0) return v3_flow(argv[2], false);
 	if (argc > 2 && strcmp(argv[1], "--v3-kit0") == 0) return v3_flow(argv[2], true);
 	if (argc > 2 && strcmp(argv[1], "--functions") == 0) return functions_flow(argv[2]);
