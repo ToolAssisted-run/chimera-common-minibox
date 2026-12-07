@@ -280,6 +280,28 @@ static int dies_starting_or_sealing(const char *starting, const char *sealing) {
 	return fails ? 1 : 0;
 }
 
+/* A guest linked where its memory cannot start (below 4 GiB, off a 64 KiB
+ * boundary): refused with the reason, and the host lives on (MACHINE-SPEC
+ * section 1, "Memory below 4 GiB"). */
+static int refused_flow(const char *guest) {
+	mb_memory_layout_template layout = {
+		.sbrk_size = 16u<<20, .sealed_size = 16u<<20, .invis_size = 16u<<20,
+		.plain_size = 16u<<20, .mmap_size = 32u<<20,
+	};
+	mb_return r;
+	FILE *f = fopen(guest, "rb");
+	if (!f) { fprintf(stderr, "cannot open %s\n", guest); return 1; }
+	freader fr = { f };
+	wbx_create_host(&layout, "guest-low-unaligned.wbx", file_read, (uintptr_t)&fr, &r);
+	fclose(f);
+	printf("run_guest: a guest linked at 0x8048000: %s\n", r.error_message[0] ? r.error_message : "(accepted)");
+	CHECK(r.data == 0);
+	CHECK(strstr(r.error_message, "64 KiB boundary") != NULL);
+	if (fails == 0) printf("run_guest: all checks passed\n");
+	else printf("run_guest: %d checks FAILED\n", fails);
+	return fails ? 1 : 0;
+}
+
 static int v3_flow(const char *guest, bool kit0) {
 	mb_return r;
 	typedef int (MB_GUEST_ABI *int_fn)(void);
@@ -1115,6 +1137,7 @@ int main(int argc, char **argv) {
 #else
 	if (argc > 2 && strcmp(argv[1], "--handler-recursion-child") == 0) return handler_recursion_child(argv[2]);
 #endif
+	if (argc > 2 && strcmp(argv[1], "--refused") == 0) return refused_flow(argv[2]);
 	if (argc > 2 && strcmp(argv[1], "--v3") == 0) return v3_flow(argv[2], false);
 	if (argc > 2 && strcmp(argv[1], "--v3-kit0") == 0) return v3_flow(argv[2], true);
 	if (argc > 2 && strcmp(argv[1], "--functions") == 0) return functions_flow(argv[2]);

@@ -319,6 +319,11 @@ typedef struct mb_block {
 	size_t *plan_list;      /* their indices, ascending */
 } mb_block;
 
+/* Where a block may start (MACHINE-SPEC section 1, "Memory below 4 GiB"): on
+ * a 4 GiB boundary, or below 4 GiB on a 64 KiB boundary no lower than 64 KiB
+ * (x86-64 only); and over none of the fixed areas (MB_ORG, MB_TP_SLOT). NULL
+ * when it may, else why not. */
+const char *mb_block_start_refusal(mb_range addr);
 mb_block *mb_block_new(mb_range addr);
 /* Whether blocks made from now on compare writes instead of faulting for
  * them (mb_block.compare_writes); Windows only, a no-op elsewhere. */

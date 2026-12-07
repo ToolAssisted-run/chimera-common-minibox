@@ -11,6 +11,59 @@ guest_wbx = custom_target('guest.wbx',
   ],
 )
 
+# Memory below 4 GiB (MACHINE-SPEC section 1, 2026-12-07): the same guest
+# linked at 0x8040000, where a 32-bit Linux program's room would begin, runs
+# the whole flow; linked at 0x8048000 (not a 64 KiB boundary) it is refused
+# by the host and by check-wbx.sh. x86-64 only: an aarch64 guest cannot be
+# linked that far from its thread pointer slot.
+if host_machine.cpu_family() == 'x86_64'
+  guest_low_wbx = custom_target('guest-low.wbx',
+    input: 'guest.c',
+    output: 'guest-low.wbx',
+    command: [
+      waterbox_guest_link + [waterbox_musl_gcc], waterbox_guest_cflags, waterbox_guest_ldflags,
+      '-Wl,-Ttext-segment=0x8040000', '-std=c11', '-o', '@OUTPUT@', '@INPUT@', waterbox_emulibc_obj, '-lgcc',
+    ],
+  )
+  guest_low_unaligned_wbx = custom_target('guest-low-unaligned.wbx',
+    input: 'guest.c',
+    output: 'guest-low-unaligned.wbx',
+    command: [
+      waterbox_guest_link + [waterbox_musl_gcc], waterbox_guest_cflags, waterbox_guest_ldflags,
+      '-Wl,-Ttext-segment=0x8048000', '-std=c11', '-o', '@OUTPUT@', '@INPUT@', waterbox_emulibc_obj, '-lgcc',
+    ],
+  )
+  test('conformance-low', run_guest,
+    args: [guest_low_wbx],
+    suite: 'system',
+    timeout: 120,
+  )
+  test('conformance-low-refused', run_guest,
+    args: ['--refused', guest_low_unaligned_wbx],
+    suite: 'system',
+    timeout: 60,
+  )
+  # check-wbx.sh on guest-v3.c (guest.c reaches %fs on purpose, for the
+  # repair tests, which check-wbx.sh refuses on its own), linked the same two ways
+  if host_machine.system() == 'linux'
+    foreach low : [['0x8040000', false], ['0x8048000', true]]
+      check_low_wbx = custom_target('guest-v3-low-' + low[0] + '.wbx',
+        input: 'guest-v3.c',
+        output: 'guest-v3-low-' + low[0] + '.wbx',
+        command: [
+          waterbox_guest_link + [waterbox_musl_gcc], waterbox_guest_cflags, waterbox_guest_ldflags,
+          '-Wl,-Ttext-segment=' + low[0], '-std=c11', '-o', '@OUTPUT@', '@INPUT@', waterbox_emulibc_obj, '-lgcc',
+        ],
+      )
+      test('check-wbx-low-' + low[0], find_program('sh'),
+        args: [files('../../source/guest/check-wbx.sh'), check_low_wbx],
+        should_fail: low[1],
+        suite: 'system',
+      )
+    endforeach
+  endif
+endif
+
 # The windows kit (waterbox_windows.h) as a C core built with -std=c11
 # compiles it. Without _GNU_SOURCE musl declares less, and GCC 14 refuses a
 # call to a function not declared (2026-11-19: syscall, on GitHub's Ubuntu

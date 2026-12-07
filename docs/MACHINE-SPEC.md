@@ -22,7 +22,10 @@ any implementation.
 All guests share one 64-bit layout. The guest image and every heap live in one
 contiguous block that starts on a 4 GiB boundary (`start & 0xffffffff == 0`)
 and may span any number of 4 GiB regions (v2; v1 required the block to fit in
-a single region). Construction fails otherwise. Page size is 0x1000 (4096); all region bases and sizes are page
+a single region). An x86-64 guest's block may instead start below 4 GiB, on a
+64 KiB boundary at 64 KiB or above ("Memory below 4 GiB", 2026-12-07). The
+block never covers the fixed regions below. Construction fails otherwise,
+with the reason. Page size is 0x1000 (4096); all region bases and sizes are page
 aligned. `align_down(p) = p & ~0xfff`; `align_up(p) = ((p-1) | 0xfff) + 1`.
 
 Two fixed absolute regions exist regardless of the guest:
@@ -490,6 +493,50 @@ under version N requires a host implementing version N. Non-observable host
 internals (page tracking strategy, snapshot storage, threading scheduler data
 structures) may change freely without a version bump as long as every byte in
 sections 1-9 is preserved.
+
+## Memory below 4 GiB (2026-12-07, additive; user-decided, 2026-12-07)
+
+A guest that holds a Linux program linked at a fixed address - a 64-bit one
+at 0x400000, a 32-bit one at 0x8048000 - needs its memory there, and the
+block starts at the guest image's lowest loaded page (section 1). Since
+2026-12-07 a block may start:
+
+- at or above 4 GiB, on a 4 GiB boundary, as before;
+- below 4 GiB, on a 64 KiB boundary at 64 KiB or above: 64 KiB because
+  Windows maps a view of a section only there, and nothing lower because
+  Linux maps nothing below vm.mmap_min_addr (64 KiB by default);
+- on an aarch64 host, below 4 GiB not at all: an aarch64 guest reaches its
+  thread pointer slot (0x36ef0000000) with adrp, which reaches 4 GiB either
+  way, so a low image could not be linked;
+
+and in no case over the interop area (0x35f00000000 and the 128 KiB after
+it) or the thread pointer slot. The host refuses any other start when the
+guest is loaded, naming the address and the rule; check-wbx.sh refuses the
+same image when it is built.
+
+A guest links itself low with the linker: `-Wl,-Ttext-segment=<base>` for
+the whole image (the linker puts the ELF header's page at the base), or a
+section of its own with `--section-start` for the program's room and the
+rest higher. Every other rule of this document is unchanged: the layout of
+section 1 follows the image wherever it is, and what a guest could do
+before it does the same.
+
+Additive, not a new version: an image that loaded before loads the same and
+runs the same, and the change only lets load images that were refused.
+
+What the host's process must offer is its own matter: on Linux the low
+addresses of a program like Chimera are free; on Windows heaps and thread
+stacks are often there, and a frontend that runs such a guest keeps the
+range from the start (Chimera's docs/fixed-addresses.md); an x86-64 Mac
+reserves the first 4 GiB of every process, so no low block can be made there.
+
+Measured, 2026-12-07 (Linux, x86-64): the conformance guest linked at
+0x8040000 passes the whole flow of `conformance-guest` (`conformance-low`);
+linked at 0x8048000 it is refused by the host (`conformance-low-refused`)
+and by check-wbx.sh (`check-wbx-low-0x8048000`); test_memblock checks the
+rule's cases and a block at 0x8040000 that tracks its writes. With the old
+4 GiB rule put back, conformance-low and test_memblock fail; with every low
+start allowed, conformance-low-refused fails.
 
 ## Guest fault forwarding (spec v2.1)
 

@@ -162,4 +162,36 @@ if [ "$has_tls_segment" != "skip" ]; then
 	fi
 fi
 
+# ---- where the guest's memory starts ---------------------------------------
+# The block starts at the image's lowest loaded page (MACHINE-SPEC section 1):
+# on a 4 GiB boundary, or below 4 GiB on a 64 KiB boundary from 64 KiB up, an
+# x86-64 guest only - a guest linked low to hold a Linux program at its fixed
+# address (2026-12-07). Said here, at build time, rather than as a refusal
+# when the core is first opened.
+if [ "$has_tls_segment" != "skip" ]; then
+	lowest=""
+	for v in $(readelf -lW "$wbx" 2>/dev/null | awk '$1 == "LOAD" { print $3 }'); do
+		n=$((v))
+		[ "$n" -ne 0 ] || continue
+		if [ -z "$lowest" ] || [ "$n" -lt "$lowest" ]; then lowest="$n"; fi
+	done
+	[ -z "$lowest" ] || lowest=$((lowest - lowest % 4096))
+	machine="$(readelf -hW "$wbx" 2>/dev/null | awk -F: '/Machine:/ { gsub(/^[ \t]+/, "", $2); print $2 }')"
+	if [ -n "$lowest" ]; then
+		hex="$(printf '0x%x' "$lowest")"
+		if [ "$lowest" -ge 4294967296 ]; then
+			[ $((lowest % 4294967296)) -eq 0 ] || { echo "check-wbx: $wbx starts at $hex: at or above 4 GiB a guest's memory must start on a 4 GiB boundary" >&2; exit 1; }
+		else
+			case "$machine" in
+				*X86-64*|*x86-64*) ;;
+				*) echo "check-wbx: $wbx starts at $hex, below 4 GiB, which only an x86-64 guest may" >&2; exit 1 ;;
+			esac
+			if [ "$lowest" -lt 65536 ] || [ $((lowest % 65536)) -ne 0 ]; then
+				echo "check-wbx: $wbx starts at $hex: below 4 GiB a guest's memory must start on a 64 KiB boundary, at 64 KiB or above (link it a little lower)" >&2
+				exit 1
+			fi
+		fi
+	fi
+fi
+
 echo "check-wbx: $wbx clean (no TLS symbols, no %fs accesses, nothing below rsp${unsigned:-})"

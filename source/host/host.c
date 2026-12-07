@@ -1146,10 +1146,14 @@ mb_host *mb_host_new(const uint8_t *image, size_t image_len, const char *module_
 	mb_range all = mb_layout_all(L);
 	/* Spec v2: the block may span any number of 4 GiB regions (a PS3 core keeps
 	 * a flat 4 GiB guest view plus an 8 GiB dispatch table); only the start
-	 * stays 4 GiB aligned. */
-	if (all.start & 0xffffffffu) {
-		snprintf(errbuf, errlen, "HostMemoryLayout must start on a 4GiB boundary");
-		return host_new_unwind(h);
+	 * stays 4 GiB aligned - or, below 4 GiB, 64 KiB aligned (2026-12-07). */
+	{
+		const char *refusal = mb_block_start_refusal(all);
+		if (refusal) {
+			snprintf(errbuf, errlen, "the guest's memory (from 0x%llx, %llu MiB) cannot be placed there: %s",
+			         (unsigned long long)all.start, (unsigned long long)(all.size >> 20), refusal);
+			return host_new_unwind(h);
+		}
 	}
 
 	mb_tripguard_set_layout(&h->layout);

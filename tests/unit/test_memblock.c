@@ -25,6 +25,50 @@ static mb_block *fresh(uintptr_t size) {
 	return b;
 }
 
+/* Where a block may start (MACHINE-SPEC section 1, "Memory below 4 GiB",
+ * 2026-12-07): on a 4 GiB boundary, or below 4 GiB on a 64 KiB one from
+ * 64 KiB up (x86-64), over none of the fixed areas. And a block that starts
+ * low tracks its writes as any other. */
+static void test_block_start_rule(void) {
+	const struct { uint64_t start, size; int ok; } cases[] = {
+		{ 0x36f00000000ull, 0x10000, 1 },        /* the conventional base */
+		{ 0x100000000ull, 0x10000, 1 },          /* 4 GiB */
+		{ 0x36f00010000ull, 0x10000, 0 },        /* above 4 GiB, off a 4 GiB boundary */
+#if defined(__x86_64__)
+		{ 0x3f0000ull, 0x10000, 1 },             /* a program at 0x400000 and its header page */
+		{ 0x8040000ull, 0x10000, 1 },            /* a 32-bit program at 0x8048000 */
+		{ 0x10000ull, 0x10000, 1 },              /* the lowest */
+		{ 0x8048000ull, 0x10000, 0 },            /* below 4 GiB, off a 64 KiB boundary */
+		{ 0x0ull, 0x10000, 0 },                  /* below 64 KiB */
+		{ 0x400000ull, 0x35f00000000ull, 0 },    /* over the interop area */
+#else
+		{ 0x400000ull, 0x10000, 0 },             /* aarch64: none below 4 GiB */
+#endif
+	};
+	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+		mb_range a = { (uintptr_t)cases[i].start, (uintptr_t)cases[i].size };
+		const char *why = mb_block_start_refusal(a);
+		if ((why == NULL) != cases[i].ok)
+			fprintf(stderr, "  block at 0x%llx: %s\n", (unsigned long long)cases[i].start, why ? why : "allowed");
+		CHECK_EQ(why == NULL, cases[i].ok);
+	}
+#if defined(__x86_64__)
+	mb_range low = { 0x8040000u, 0x20000 };
+	mb_block *b = mb_block_new(low);
+	CHECK(b != NULL);
+	if (!b) return;
+	mb_block_activate(b);
+	mb_range r = { b->addr.start, 0x20000 };
+	CHECK_EQ(mb_block_mmap_fixed(b, r, MB_PROT_RW, true), 0);
+	CHECK(!dirty(b, 8));
+	gp(b, 0x8010)[0] = 7;        /* 0x8048010: where a 32-bit program's code would be */
+	CHECK(dirty(b, 8));
+	CHECK_EQ(*(volatile uint8_t *)(uintptr_t)0x8048010u, 7);
+	CHECK(mb_block_maps_consistent(b));
+	mb_block_free(b);
+#endif
+}
+
 static void test_dirty_offset(void) {
 	mb_block *b = fresh(0x20000);
 	mb_range r = { b->addr.start, 0x20000 };
@@ -736,6 +780,7 @@ static void run_all(void) {
 	RUN(test_madvise_keeps_allocated);
 	RUN(test_free_gives_memory_back);
 	RUN(test_mmap_fixed_overlap);
+	RUN(test_block_start_rule);
 	RUN(test_mremap_inplace);
 	RUN(test_mremap_maymove);
 	RUN(test_range_is_free);

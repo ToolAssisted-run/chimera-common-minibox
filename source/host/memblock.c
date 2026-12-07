@@ -557,13 +557,42 @@ void mb_block_set_compare_writes(bool on) {
 #endif
 }
 
+/* The 4 GiB boundary came from BizHawk's waterbox, whose blocks shared 4 GiB
+ * slices; this host keeps one block resident and nothing in it depends on the
+ * boundary. A Linux program linked at a fixed low address (0x400000; a 32-bit
+ * one at 0x8048000) needs its block there, so below 4 GiB a block may start
+ * on any 64 KiB boundary (what Windows maps a view at) from 64 KiB up (Linux
+ * maps nothing lower: vm.mmap_min_addr). On aarch64 a guest reaches its
+ * thread pointer slot (MB_TP_SLOT) with adrp, which a low image cannot reach,
+ * so the low rule is x86-64's. (2026-12-07; MACHINE-SPEC section 1) */
+const char *mb_block_start_refusal(mb_range addr) {
+	const uint64_t start = addr.start, end = (uint64_t)addr.start + addr.size;
+	if (start >= 0x100000000ull) {
+		if (start & 0xffffffffull) return "a block at or above 4 GiB must start on a 4 GiB boundary";
+	} else {
+#if defined(__aarch64__)
+		return "a block below 4 GiB is for x86-64 guests only (an aarch64 guest reaches its thread pointer slot with adrp)";
+#else
+		if (start < 0x10000ull || (start & 0xffffull)) return "a block below 4 GiB must start on a 64 KiB boundary, at 64 KiB or above";
+#endif
+	}
+	if (end < start) return "a block may not wrap the address space";
+	/* the fixed areas: the interop blob (aarch64's slot is 64 KiB past it) and the thread pointer slot */
+	if (start < MB_ORG + 0x20000ull && end > MB_ORG) return "a block may not cover the interop area at 0x35f00000000";
+#ifdef MB_TP_SLOT
+	if (start < MB_TP_SLOT + 0x10000ull && end > MB_TP_SLOT) return "a block may not cover the thread pointer slot at 0x36ef0000000";
+#endif
+	return NULL;
+}
+
 mb_block *mb_block_new(mb_range addr) {
 	if (addr.start != mb_align_down(addr.start) || addr.size != mb_align_down(addr.size)) {
 		fprintf(stderr, "miniBox: addresses and sizes must be aligned\n");
 		return NULL;
 	}
-	if (addr.start & 0xffffffffu) {
-		fprintf(stderr, "miniBox: MemoryBlock must start on a 4G boundary\n");
+	const char *refusal = mb_block_start_refusal(addr);
+	if (refusal) {
+		fprintf(stderr, "miniBox: %s\n", refusal);
 		return NULL;
 	}
 	mb_host_page_init();
