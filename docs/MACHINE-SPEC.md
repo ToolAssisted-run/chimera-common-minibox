@@ -691,7 +691,13 @@ A guest declares v3 by exporting a `uint32_t __wbx_machine_spec` holding 3,
 read at load the way `__wbxsysinfo` is. No symbol (or a 2) means v2, and every
 v2 behaviour above is unchanged, bit for bit - including the thread-state
 format. A value the host does not implement refuses the load with a clear
-message. There is deliberately no other clock input: no environment variable
+message. The host looks the symbol up by name among the image's global
+symbols, so it has to be one: in C++ a `const` at namespace scope is local
+to its file even inside `extern "C"` braces, and the host would find nothing
+and run the guest as v2 without a word (in C++, declare it `extern` before
+defining it; in C a file-scope `const` is global already). check-wbx.sh
+refuses an image that defines the symbol only as a local one (2026-12-07). There is deliberately
+no other clock input: no environment variable
 reaches the machine, and no frontend-driven advance exists. A v3 guest that
 wants frame-paced time calls `clock_nanosleep(frame_ns)` once per frame; the
 policy stays inside the core, and the advance is part of the guest's own

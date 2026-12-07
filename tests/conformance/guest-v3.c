@@ -17,8 +17,13 @@
 #include <sys/syscall.h>
 #include <sys/mman.h>
 
+#ifdef SPEC_LOCAL_ONLY
+/* check-wbx's test: the version declared by a symbol the host cannot see */
+__attribute__((used)) static const uint32_t __wbx_machine_spec = 3;
+#else
 __attribute__((visibility("default"))) __attribute__((used))
 const uint32_t __wbx_machine_spec = 3;
+#endif
 
 ECL_EXPORT int Init(void) { return 1; }
 

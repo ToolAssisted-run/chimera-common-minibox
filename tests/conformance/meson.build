@@ -116,6 +116,26 @@ test('conformance-v3', run_guest,
   timeout: 180,
 )
 
+# check-wbx refuses a guest whose __wbx_machine_spec is a local symbol: the
+# host would not see it and would run the guest as version 2 (2026-12-07).
+guest_v3_local_wbx = custom_target('guest-v3-local.wbx',
+  input: 'guest-v3.c',
+  output: 'guest-v3-local.wbx',
+  command: [
+    waterbox_guest_link + [waterbox_musl_gcc], waterbox_guest_cflags, waterbox_guest_ldflags,
+    '-std=c11', '-DSPEC_LOCAL_ONLY', '-o', '@OUTPUT@', '@INPUT@', waterbox_emulibc_obj, '-lgcc',
+  ],
+)
+test('check-wbx-local-spec', find_program('sh'),
+  args: [files('../../source/guest/check-wbx.sh'), guest_v3_local_wbx],
+  should_fail: true,
+  suite: 'system',
+)
+test('check-wbx-global-spec', find_program('sh'),
+  args: [files('../../source/guest/check-wbx.sh'), guest_v3_wbx],
+  suite: 'system',
+)
+
 # The same v3 guest built with a guest kit of no revision: the virtual-time
 # answers of revision 2 must not reach it (MACHINE-SPEC, "Guest kit revisions").
 guest_v3_kit0_wbx = custom_target('guest-v3-kit0.wbx',

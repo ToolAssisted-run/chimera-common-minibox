@@ -144,4 +144,22 @@ if [ -n "$redzone" ]; then
 	exit 1
 fi
 
+# ---- the machine's specification -------------------------------------------
+# The host reads __wbx_machine_spec by its name among the image's global
+# symbols. A definition the compiler made local - a C++ const at namespace
+# scope, which is internal even inside extern "C" braces, or a static - is not
+# found, and the host runs the guest as version 2 without a word. Under
+# version 2 a bare mmap hint is mapped where it points, over whatever lives
+# there: chimera-core-uzdoom's LLVM put its code over musl's blocks that way
+# (2026-12-07), and the machine broke far from the cause. A guest that defines
+# the symbol only locally meant to declare a version: refuse it.
+if [ "$has_tls_segment" != "skip" ]; then
+	spec_local="$(readelf -sW "$wbx" 2>/dev/null | awk '$5 == "LOCAL" && ($8 == "__wbx_machine_spec" || $8 ~ /^_ZL[0-9]+__wbx_machine_spec$/) { print $8 }' | head -1)"
+	spec_global="$(readelf -sW "$wbx" 2>/dev/null | awk '$5 == "GLOBAL" && $8 == "__wbx_machine_spec" { print $8 }' | head -1)"
+	if [ -n "$spec_local" ] && [ -z "$spec_global" ]; then
+		echo "check-wbx: $wbx defines $spec_local only as a local symbol: the host cannot see it and runs the guest as machine spec version 2 - give it external linkage (in C++: declare it extern first)" >&2
+		exit 1
+	fi
+fi
+
 echo "check-wbx: $wbx clean (no TLS symbols, no %fs accesses, nothing below rsp${unsigned:-})"
