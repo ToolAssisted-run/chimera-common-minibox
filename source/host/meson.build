@@ -16,6 +16,7 @@ minibox_host_sources = files(
   'context.c',
   'elf.c',
   'fs.c',
+  'kept.c',
   'host.c',
   'threading.c',
   'cinterface.c',

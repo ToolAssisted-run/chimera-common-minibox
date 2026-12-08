@@ -1101,6 +1101,23 @@ static mb_host *host_new_unwind(mb_host *h) {
 	return NULL;
 }
 
+/* The layout of a guest's memory (MACHINE-SPEC section 1): the image's span,
+ * page-expanded, then the two stacks and the sized areas, in this order.
+ * Also what wbx_layout_range answers, so a frontend can ask before it makes
+ * the guest. */
+int mb_layout_of(const uint8_t *image, size_t image_len, const mb_layout_template *tpl, mb_layout *L, char *why, size_t n) {
+	if (!mb_elf_check(image, image_len, why, n)) return -1;
+	mb_range elf = mb_range_align_expand(mb_elf_span(image, image_len));
+	uintptr_t end = mb_range_end(elf);
+	#define ADD(field, sz) do { L->field.start = end; L->field.size = mb_align_up(sz); end = mb_range_end(L->field); } while (0)
+	L->elf = elf;
+	ADD(main_thread, 1u << 20); ADD(alt_thread, 1u << 20);
+	ADD(sbrk, tpl->sbrk_size); ADD(sealed, tpl->sealed_size); ADD(invis, tpl->invis_size);
+	ADD(plain, tpl->plain_size); ADD(mmap_arena, tpl->mmap_size);
+	#undef ADD
+	return 0;
+}
+
 mb_host *mb_host_new(const uint8_t *image, size_t image_len, const char *module_name,
                      const mb_memory_layout_template *tpl, char *errbuf, size_t errlen) {
 	/* (the image is the caller's: nothing here keeps a copy of it - one used
@@ -1134,15 +1151,8 @@ mb_host *mb_host_new(const uint8_t *image, size_t image_len, const char *module_
 	}
 
 	/* build the layout: elf span (page-expanded), then the fixed + sized areas */
-	mb_range elf = mb_range_align_expand(mb_elf_span(image, image_len));
 	mb_layout *L = &h->layout;
-	uintptr_t end = mb_range_end(elf);
-	#define ADD(field, sz) do { L->field.start = end; L->field.size = mb_align_up(sz); end = mb_range_end(L->field); } while (0)
-	L->elf = elf;
-	ADD(main_thread, 1u << 20); ADD(alt_thread, 1u << 20);
-	ADD(sbrk, tpl->sbrk_size); ADD(sealed, tpl->sealed_size); ADD(invis, tpl->invis_size);
-	ADD(plain, tpl->plain_size); ADD(mmap_arena, tpl->mmap_size);
-	#undef ADD
+	mb_layout_of(image, image_len, (const mb_layout_template *)tpl, L, errbuf, errlen);
 	mb_range all = mb_layout_all(L);
 	/* Spec v2: the block may span any number of 4 GiB regions (a PS3 core keeps
 	 * a flat 4 GiB guest view plus an 8 GiB dispatch table); only the start
@@ -1157,6 +1167,18 @@ mb_host *mb_host_new(const uint8_t *image, size_t image_len, const char *module_
 	}
 
 	mb_tripguard_set_layout(&h->layout);
+	/* Asked before the block is mapped, which is fatal when it fails: a range
+	 * something else in the process holds (on Windows a heap or a stack, for a
+	 * guest whose memory is low; another guest of the same image) is a
+	 * refusal that says what holds it (2026-12-08) */
+	{
+		char held[640] = "";
+		if (!mb_range_holders(all, held, sizeof held)) {
+			snprintf(errbuf, errlen, "the guest's memory (0x%llx-0x%llx) is not free in this process: %s",
+			         (unsigned long long)all.start, (unsigned long long)mb_range_end(all), held);
+			return host_new_unwind(h);
+		}
+	}
 	h->block = mb_block_new(all);
 	if (!h->block) { snprintf(errbuf, errlen, "failed to create memory block"); return host_new_unwind(h); }
 	h->program_break = L->sbrk.start;

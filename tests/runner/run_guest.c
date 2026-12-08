@@ -365,6 +365,125 @@ static int low_flow(const char *guest, bool over_the_page) {
 	return fails ? 1 : 0;
 }
 
+/* A range kept for a guest's memory (wbx_keep_range, wbx_range_holders,
+ * wbx_layout_range; Chimera docs/fixed-addresses.md, 2026-12-08), with the
+ * conformance guest linked at 0x80000000:
+ *  - wbx_layout_range says the range the host then makes: right after the
+ *    guest is made the range is held, and the page past it is free;
+ *  - a page held there by something else is named, and the guest cannot be
+ *    made, with a reason that says what holds the range;
+ *  - a kept range is free for a guest's memory but not for anything else,
+ *    and is kept again once the guest is gone;
+ *  - Windows: a range that is one reservation already is taken over, as a
+ *    parent's made in a child it started suspended. */
+#ifdef _WIN32
+static bool os_hold(uintptr_t at, uintptr_t size) { return VirtualAlloc((void *)at, size, MEM_RESERVE, PAGE_NOACCESS) == (void *)at; }
+static void os_let_go(uintptr_t at, uintptr_t size) { (void)size; VirtualFree((void *)at, 0, MEM_RELEASE); }
+#else
+#include <sys/mman.h>
+static bool os_hold(uintptr_t at, uintptr_t size) {
+	void *p = mmap((void *)at, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | 0x100000 /* MAP_FIXED_NOREPLACE */, -1, 0);
+	if (p == MAP_FAILED) return false;
+	if ((uintptr_t)p != at) { munmap(p, size); return false; }
+	return true;
+}
+static void os_let_go(uintptr_t at, uintptr_t size) { munmap((void *)at, size); }
+#endif
+
+static mb_host *make_small_host(const uint8_t *image, size_t len, mb_return *r) {
+	mb_memory_layout_template layout = {
+		.sbrk_size = 16u<<20, .sealed_size = 16u<<20, .invis_size = 16u<<20,
+		.plain_size = 16u<<20, .mmap_size = 32u<<20,
+	};
+	memreader mr = { image, len, 0 };
+	memset(r, 0, sizeof *r);
+	wbx_create_host(&layout, "guest-low.wbx", mem_reader, (uintptr_t)&mr, r);
+	return r->error_message[0] ? NULL : (mb_host *)r->data;
+}
+
+static int keep_flow(const char *guest) {
+	setvbuf(stdout, NULL, _IONBF, 0);
+	FILE *f = fopen(guest, "rb");
+	if (!f) { fprintf(stderr, "cannot open %s\n", guest); return 1; }
+	static uint8_t image[4u << 20];
+	const size_t len = fread(image, 1, sizeof image, f);
+	fclose(f);
+	mb_memory_layout_template layout = {
+		.sbrk_size = 16u<<20, .sealed_size = 16u<<20, .invis_size = 16u<<20,
+		.plain_size = 16u<<20, .mmap_size = 32u<<20,
+	};
+	mb_return r;
+	memset(&r, 0, sizeof r);
+	uintptr_t start = 0, size = 0;
+	wbx_layout_range(image, len, &layout, &start, &size, &r);
+	printf("run_guest: the guest's memory would be 0x%llx-0x%llx\n", (unsigned long long)start, (unsigned long long)(start + size));
+	CHECK(!r.error_message[0] && r.data == 1);
+	CHECK(start == 0x80000000u);
+	char held[1024];
+
+	/* the range as the host makes it */
+	wbx_range_holders(start, size, held, sizeof held, &r);
+	CHECK(r.data == 1);
+	mb_host *h = make_small_host(image, len, &r);
+	CHECK(h != NULL);
+	wbx_range_holders(start, size, held, sizeof held, &r);
+	CHECK(r.data == 0);
+	wbx_range_holders(start + size, 0x10000, held, sizeof held, &r);
+	printf("run_guest: with the guest made, its range is %s, and the 64 KiB past it %s\n",
+	       "held", r.data ? "free" : "held");
+	CHECK(r.data == 1);
+	if (h) wbx_destroy_host(h, &r);
+	wbx_range_holders(start, size, held, sizeof held, &r);
+	CHECK(r.data == 1);
+
+	/* something else holds a page of it */
+	const uintptr_t page = start + 0x100000;
+	CHECK(os_hold(page, 0x10000));
+	wbx_range_holders(start, size, held, sizeof held, &r);
+	printf("run_guest: with a page held: %s\n", r.data ? "free" : held);
+	CHECK(r.data == 0 && strstr(held, "0x80100000") != NULL);
+	h = make_small_host(image, len, &r);
+	printf("run_guest: the guest is refused: %s\n", h ? "(made)" : (const char *)r.error_message);
+	CHECK(h == NULL && strstr((const char *)r.error_message, "not free in this process") != NULL);
+	if (h) wbx_destroy_host(h, &r);
+	memset(&r, 0, sizeof r);
+	wbx_keep_range(start, size, &r);
+	printf("run_guest: keeping it then: %s\n", r.error_message[0] ? (const char *)r.error_message : "kept");
+	CHECK(r.data == 0 && strstr((const char *)r.error_message, "0x80100000") != NULL);
+	os_let_go(page, 0x10000);
+
+	/* kept: free for the guest, not for anything else, and kept again after it */
+	memset(&r, 0, sizeof r);
+	wbx_keep_range(start, size, &r);
+	CHECK(!r.error_message[0] && r.data == 1);
+	wbx_range_holders(start, size, held, sizeof held, &r);
+	CHECK(r.data == 1);
+	CHECK(!os_hold(page, 0x10000));
+	h = make_small_host(image, len, &r);
+	CHECK(h != NULL);
+	if (h) {
+		wbx_activate_host(h, &r);
+		CHECK(!r.error_message[0]);
+		wbx_deactivate_host(h, &r);
+		wbx_destroy_host(h, &r);
+	}
+	CHECK(!os_hold(page, 0x10000));
+	printf("run_guest: kept, the guest was made in it, and it is kept again after\n");
+
+#ifdef _WIN32
+	/* taking over a reservation made already, as a parent's */
+	const uintptr_t other = 0x60000000u;
+	CHECK(os_hold(other, 0x200000));
+	memset(&r, 0, sizeof r);
+	wbx_keep_range(other, 0x200000, &r);
+	printf("run_guest: a reservation made already: %s\n", r.error_message[0] ? (const char *)r.error_message : "taken over");
+	CHECK(!r.error_message[0] && r.data == 1);
+#endif
+	if (fails == 0) printf("run_guest: all checks passed\n");
+	else printf("run_guest: %d checks FAILED\n", fails);
+	return fails ? 1 : 0;
+}
+
 static int v3_flow(const char *guest, bool kit0) {
 	mb_return r;
 	typedef int (MB_GUEST_ABI *int_fn)(void);
@@ -1202,6 +1321,7 @@ int main(int argc, char **argv) {
 #endif
 	if (argc > 2 && strcmp(argv[1], "--refused") == 0) return refused_flow(argv[2]);
 	if (argc > 2 && strcmp(argv[1], "--low-small") == 0) return low_flow(argv[2], false);
+	if (argc > 2 && strcmp(argv[1], "--keep") == 0) return keep_flow(argv[2]);
 	if (argc > 2 && strcmp(argv[1], "--low-over-page") == 0) return low_flow(argv[2], true);
 	if (argc > 2 && strcmp(argv[1], "--v3") == 0) return v3_flow(argv[2], false);
 	if (argc > 2 && strcmp(argv[1], "--v3-kit0") == 0) return v3_flow(argv[2], true);

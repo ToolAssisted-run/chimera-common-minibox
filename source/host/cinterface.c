@@ -267,6 +267,31 @@ void wbx_get_epoch_page_count(mb_host *obj, mb_return *ret) { ok(ret, mb_host_ep
 void wbx_set_always_evict_blocks(bool val) { g_always_evict = val; (void)g_always_evict; }
 void wbx_set_compare_writes(bool on) { mb_block_set_compare_writes(on); }
 
+void wbx_keep_range(uintptr_t start, uintptr_t size, mb_return *ret) {
+	char why[1000] = "";
+	mb_range r = { start, size };
+	if (mb_keep_range(r, why, sizeof why) != 0) { err(ret, why); ret->data = 0; return; }
+	ok(ret, 1);
+}
+
+void wbx_range_holders(uintptr_t start, uintptr_t size, char *out, uintptr_t outsz, mb_return *ret) {
+	mb_range r = { start, size };
+	char none[1];
+	ok(ret, (uintptr_t)mb_range_holders(r, out && outsz ? out : none, out && outsz ? (size_t)outsz : sizeof none));
+}
+
+void wbx_layout_range(const uint8_t *image, uintptr_t len, const mb_memory_layout_template *layout,
+                      uintptr_t *start, uintptr_t *size, mb_return *ret) {
+	char why[256] = "";
+	mb_layout L;
+	mb_layout_template tpl = { layout->sbrk_size, layout->sealed_size, layout->invis_size, layout->plain_size, layout->mmap_size };
+	if (mb_layout_of(image, (size_t)len, &tpl, &L, why, sizeof why) != 0) { err(ret, why); ret->data = 0; return; }
+	const mb_range all = mb_layout_all(&L);
+	if (start) *start = all.start;
+	if (size) *size = all.size;
+	ok(ret, 1);
+}
+
 /* The core log: everything any guest writes to stdout/stderr is also appended
  * to this file (a UTF-8 path) until it is called again with NULL or "". It
  * is the host's copy of what the guest said and changes nothing the guest

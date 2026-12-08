@@ -518,9 +518,9 @@ it), the thread pointer slot, or 0x7ffe0000-0x7fff0000, where Windows keeps
 a page of its own (KUSER_SHARED_DATA) in every process: a block over it could
 be made on Linux and never on Windows, so it is made on no host, and the same
 image runs everywhere or nowhere. A low block therefore either ends below
-0x7ffe0000 (about 2 GiB from 0x400000) or starts at 0x7fff0000 or above. The host refuses any other start when the
-guest is loaded, naming the address and the rule; check-wbx.sh refuses the
-same image when it is built.
+0x7ffe0000 (about 2 GiB from 0x400000) or starts at 0x7fff0000 or above. The
+host refuses any other start when the guest is loaded, naming the address and
+the rule; check-wbx.sh refuses the same image when it is built.
 
 A guest links itself low with the linker: `-Wl,-Ttext-segment=<base>` for
 the whole image (the linker puts the ELF header's page at the base), or a
@@ -534,9 +534,14 @@ runs the same, and the change only lets load images that were refused.
 
 What the host's process must offer is its own matter: on Linux the low
 addresses of a program like Chimera are free; on Windows heaps and thread
-stacks are often there, and a frontend that runs such a guest keeps the
-range from the start (Chimera's docs/fixed-addresses.md); an x86-64 Mac
-reserves the first 4 GiB of every process, so no low block can be made there.
+stacks may be there, so the host lets a frontend keep a range from the
+start of its process (wbx_keep_range: a reservation, which a guest whose
+memory falls in it is then given; or one a parent made in a child it started
+suspended, taken over), and say whether a range can be had and what holds
+it (wbx_range_holders) and which range an image takes (wbx_layout_range); a
+guest whose range is held is refused with what holds it, before its memory
+is mapped (2026-12-08, Chimera's docs/fixed-addresses.md). None of this is
+observable by a guest.
 
 check-wbx.sh cannot see the layout's sizes (a frontend gives them from the
 core's waterbox.config), so it does not judge the page at 0x7ffe0000: the
