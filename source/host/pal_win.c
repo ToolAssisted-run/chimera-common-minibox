@@ -145,13 +145,52 @@ void mb_pal_close_handle(mb_handle h) {
 	CloseHandle((HANDLE)h.h);
 }
 
+/* ---- ranges kept for a block (kept.c) ------------------------------------ */
+int mb_pal_reserve(mb_range r) {
+	return VirtualAlloc((void *)r.start, r.size, MEM_RESERVE, PAGE_NOACCESS) == (void *)r.start ? 0 : -1;
+}
+void mb_pal_unreserve(mb_range r) { VirtualFree((void *)r.start, 0, MEM_RELEASE); }
+/* One reservation of exactly r, nothing in it committed: what a parent made
+ * with VirtualAllocEx in this process while it was suspended */
+int mb_pal_adopt(mb_range r) {
+	MEMORY_BASIC_INFORMATION mi;
+	if (!VirtualQuery((void *)r.start, &mi, sizeof mi)) return -1;
+	if (mi.State != MEM_RESERVE || mi.AllocationBase != (void *)r.start || mi.BaseAddress != (void *)r.start) return -1;
+	if (mi.RegionSize < r.size) return -1;
+	return 0;
+}
+/* What holds any of r: each region that is not free, with its kind and, for
+ * an image, its module; a kept range of this process's is free for a block. */
+int mb_pal_describe(mb_range r, char *out, size_t n) {
+	size_t at = 0;
+	int free_ = 1;
+	for (uintptr_t a = r.start; a < mb_range_end(r);) {
+		MEMORY_BASIC_INFORMATION mi;
+		if (!VirtualQuery((void *)a, &mi, sizeof mi)) break;
+		const uintptr_t rend = (uintptr_t)mi.BaseAddress + mi.RegionSize;
+		if (mi.State != MEM_FREE && !mb_kept_holds(a)) {
+			free_ = 0;
+			char mod[MAX_PATH] = "";
+			if (mi.Type == MEM_IMAGE) GetModuleFileNameA((HMODULE)mi.AllocationBase, mod, sizeof mod);
+			if (at + 160 < n)
+				at += (size_t)snprintf(out + at, n - at, "%s0x%llx-0x%llx %s%s%s", at ? "; " : "",
+				                       (unsigned long long)(uintptr_t)mi.BaseAddress, (unsigned long long)rend,
+				                       mi.Type == MEM_IMAGE ? "image" : mi.Type == MEM_MAPPED ? "mapped" : "private",
+				                       mod[0] ? " " : "", mod);
+		}
+		a = rend > a ? rend : a + MB_PAGESIZE;
+	}
+	return free_;
+}
+
 int mb_pal_map_handle(mb_handle h, mb_range in, mb_range *out) {
+	if (in.start != 0) mb_kept_let_go(in);
 	if (h.pieces) {
 		mb_pieces *p = pieces_of(h);
 		if (p->nviews == 2 || in.size != p->size) return -1;
 		uint8_t *base = (uint8_t *)s_va2(GetCurrentProcess(), (PVOID)in.start, p->size,
 		                                 MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, NULL, 0);
-		if (base == NULL) return -1;
+		if (base == NULL) { if (in.start) mb_kept_take_back(); return -1; }
 		/* one placeholder a piece: split off each but the last */
 		for (size_t i = 0; i + 1 < p->n; i++) {
 			if (!VirtualFree(base + i * MB_PAL_PIECE, MB_PAL_PIECE, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) {
@@ -177,7 +216,7 @@ int mb_pal_map_handle(mb_handle h, mb_range in, mb_range *out) {
 	}
 	void *p = MapViewOfFileEx((HANDLE)h.h, FILE_MAP_ALL_ACCESS | FILE_MAP_EXECUTE,
 	                          0, 0, in.size, (void *)in.start);
-	if (p == NULL) return -1;
+	if (p == NULL) { if (in.start) mb_kept_take_back(); return -1; }
 	out->start = (uintptr_t)p;
 	out->size = in.size;
 	/* map_handle returns no-access memory; protect explicitly like the reference */
@@ -186,7 +225,7 @@ int mb_pal_map_handle(mb_handle h, mb_range in, mb_range *out) {
 	return 0;
 }
 
-void mb_pal_unmap_handle(mb_handle h, mb_range addr) {
+static void unmap_handle_now(mb_handle h, mb_range addr) {
 	if (h.pieces) {
 		mb_pieces *p = pieces_of(h);
 		const int v = view_of(p, addr.start);
@@ -200,6 +239,11 @@ void mb_pal_unmap_handle(mb_handle h, mb_range addr) {
 		return;
 	}
 	UnmapViewOfFile((void *)addr.start);
+}
+
+void mb_pal_unmap_handle(mb_handle h, mb_range addr) {
+	unmap_handle_now(h, addr);
+	mb_kept_take_back();
 }
 
 int mb_pal_map_anon(mb_range in, mb_prot prot, mb_range *out) {

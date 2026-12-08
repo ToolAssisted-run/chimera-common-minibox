@@ -85,6 +85,7 @@ void mb_pal_close_handle(mb_handle h) {
 
 int mb_pal_map_handle(mb_handle h, mb_range in, mb_range *out) {
 	uintptr_t at;
+	if (in.start != 0) mb_kept_let_go(in);
 	if (remap(h.h, in.size, in.start, &at) != 0) return -1;
 	if (mprotect((void *)at, in.size, PROT_NONE) != 0) { munmap((void *)at, in.size); return -1; }
 	out->start = at;
@@ -92,7 +93,7 @@ int mb_pal_map_handle(mb_handle h, mb_range in, mb_range *out) {
 	return 0;
 }
 
-void mb_pal_unmap_handle(mb_handle h, mb_range addr) { (void)h; munmap((void *)addr.start, addr.size); }
+void mb_pal_unmap_handle(mb_handle h, mb_range addr) { (void)h; munmap((void *)addr.start, addr.size); mb_kept_take_back(); }
 
 int mb_pal_map_anon(mb_range in, mb_prot prot, mb_range *out) {
 	/* a fixed address is a hint mmap may decline; declined is failed, as
@@ -149,3 +150,27 @@ void mb_pal_unmap_code(mb_range exec, mb_range write) {
 }
 
 #endif
+
+/* PROTOTYPE (wbx_keep_range): a program's low addresses are free here (Linux),
+ * or cannot be had at all (macOS reserves the first 4 GiB): nothing to keep. */
+
+/* ---- ranges kept for a block (kept.c). macOS keeps the first 4 GiB of
+ * every program for itself (__PAGEZERO): nothing there can be had. Above
+ * it a reservation is a hint mmap may decline. */
+int mb_pal_reserve(mb_range r) {
+	if (r.start < 0x100000000ull) return -1;
+	void *p = mmap((void *)r.start, r.size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (p == MAP_FAILED) return -1;
+	if ((uintptr_t)p != r.start) { munmap(p, r.size); return -1; }
+	return 0;
+}
+void mb_pal_unreserve(mb_range r) { munmap((void *)r.start, r.size); }
+int mb_pal_adopt(mb_range r) { (void)r; return -1; }
+int mb_pal_describe(mb_range r, char *out, size_t n) {
+	if (r.start < 0x100000000ull) {
+		snprintf(out, n, "0x0-0x100000000 kept by macOS for every program (__PAGEZERO)");
+		return 0;
+	}
+	/* (above 4 GiB nothing is walked: no guest asks for a range there) */
+	return 1;
+}

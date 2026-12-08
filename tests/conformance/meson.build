@@ -60,6 +60,12 @@ if host_machine.cpu_family() == 'x86_64' and host_machine.system() != 'darwin'
     suite: 'system',
     timeout: 60,
   )
+  # a range kept for a guest's memory, from the process's start (2026-12-08)
+  test('conformance-keep', run_guest,
+    args: ['--keep', guest_low_wbx],
+    suite: 'system',
+    timeout: 60,
+  )
   test('conformance-low-refused', run_guest,
     args: ['--refused', guest_low_unaligned_wbx],
     suite: 'system',

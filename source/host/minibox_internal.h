@@ -325,6 +325,28 @@ typedef struct mb_block {
  * when it may, else why not. */
 const char *mb_block_start_refusal(mb_range addr);
 mb_block *mb_block_new(mb_range addr);
+/* kept.c: address ranges kept for a block from the process's start
+ * (wbx_keep_range). mb_keep_range: 0 kept, else why not in why. A block
+ * mapped over a kept range lets it go first (mb_kept_let_go) and it is taken
+ * back when the block is gone (mb_kept_take_back). mb_range_holders: 1 when
+ * the range can be had for a block (free, or kept by this process), else 0
+ * and what holds it in out. */
+int  mb_keep_range(mb_range r, char *why, size_t n);
+void mb_kept_let_go(mb_range in);
+void mb_kept_take_back(void);
+bool mb_kept_holds(uintptr_t addr);
+int  mb_range_holders(mb_range r, char *out, size_t n);
+/* the platform's part: a plain reservation of exactly r (0 made), its end,
+ * taking over one this process was given already (0 taken: Windows, a
+ * parent's reservation in a child it started suspended), and what holds any
+ * of r besides the kept ranges (1 nothing; 0 and a line in out) */
+int  mb_pal_reserve(mb_range r);
+void mb_pal_unreserve(mb_range r);
+int  mb_pal_adopt(mb_range r);
+int  mb_pal_describe(mb_range r, char *out, size_t n);
+/* host.c: the range a guest image's block takes with a layout, as
+ * mb_host_new makes it (0, or -1 and why) */
+int  mb_layout_of(const uint8_t *image, size_t image_len, const mb_layout_template *tpl, mb_layout *out, char *why, size_t n);
 /* Whether blocks made from now on compare writes instead of faulting for
  * them (mb_block.compare_writes); Windows only, a no-op elsewhere. */
 void mb_block_set_compare_writes(bool on);

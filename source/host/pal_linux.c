@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include "minibox_internal.h"
 #include <errno.h>
+#include <stdio.h>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -41,15 +42,46 @@ void mb_pal_close_handle(mb_handle h) { if ((int)h.h >= 0) close((int)h.h); }
 
 int mb_pal_map_handle(mb_handle h, mb_range in, mb_range *out) {
 	int flags = MAP_SHARED;
-	if (in.start != 0) flags |= MAP_FIXED | MAP_FIXED_NOREPLACE;
+	if (in.start != 0) { flags |= MAP_FIXED | MAP_FIXED_NOREPLACE; mb_kept_let_go(in); }
 	void *p = mmap((void *)in.start, in.size, PROT_NONE, flags, (int)h.h, 0);
-	if (p == MAP_FAILED) return -1;
+	if (p == MAP_FAILED) { if (in.start != 0) mb_kept_take_back(); return -1; }
 	out->start = (uintptr_t)p;
 	out->size = in.size;
 	return 0;
 }
 
-void mb_pal_unmap_handle(mb_handle h, mb_range addr) { (void)h; munmap((void *)addr.start, addr.size); }
+void mb_pal_unmap_handle(mb_handle h, mb_range addr) { (void)h; munmap((void *)addr.start, addr.size); mb_kept_take_back(); }
+
+/* ---- ranges kept for a block (kept.c) ---- */
+int mb_pal_reserve(mb_range r) {
+	void *p = mmap((void *)r.start, r.size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+	if (p == MAP_FAILED) return -1;
+	if ((uintptr_t)p != r.start) { munmap(p, r.size); return -1; }   /* a kernel that took it as a hint */
+	return 0;
+}
+void mb_pal_unreserve(mb_range r) { munmap((void *)r.start, r.size); }
+/* Linux starts a program with nothing of its parent's: nothing to take over */
+int mb_pal_adopt(mb_range r) { (void)r; return -1; }
+/* /proc/self/maps: each mapping over r that is not a kept range */
+int mb_pal_describe(mb_range r, char *out, size_t n) {
+	FILE *f = fopen("/proc/self/maps", "r");
+	if (!f) { snprintf(out, n, "this process's maps could not be read"); return 0; }
+	char line[600];
+	size_t at = 0;
+	int free_ = 1;
+	while (fgets(line, sizeof line, f)) {
+		unsigned long long a = 0, b = 0;
+		char path[512] = "";
+		if (sscanf(line, "%llx-%llx %*s %*s %*s %*s %511[^\n]", &a, &b, path) < 2) continue;
+		if (b <= r.start || a >= mb_range_end(r)) continue;
+		if (mb_kept_holds((uintptr_t)(a > r.start ? a : r.start))) continue;
+		free_ = 0;
+		if (at + 80 < n) at += (size_t)snprintf(out + at, n - at, "%s0x%llx-0x%llx %s", at ? "; " : "", a, b,
+		                                         path[0] ? path : "(anonymous memory)");
+	}
+	fclose(f);
+	return free_;
+}
 
 int mb_pal_map_anon(mb_range in, mb_prot prot, mb_range *out) {
 	int flags = MAP_PRIVATE | MAP_ANONYMOUS;

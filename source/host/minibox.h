@@ -129,6 +129,29 @@ void wbx_set_always_evict_blocks(bool val);
  * differently depending on where the faults fell. Costs a comparison of every
  * writable page per captured frame and a copy of each. No effect elsewhere. */
 void wbx_set_compare_writes(bool on);
+/* Keep the address range [start, start+size) for a guest's memory, from now
+ * on (Chimera docs/fixed-addresses.md, 2026-12-08). A guest whose memory must
+ * start low (MACHINE-SPEC, "Memory below 4 GiB") needs that range free in the
+ * process; on Windows heaps and thread stacks may be put there, so a frontend
+ * keeps it as its process starts, before anything else can take it. A block
+ * made later inside the range is given it (the reservation is let go just
+ * before the block is mapped there, and taken back when the block is gone).
+ * A range that is exactly one reservation already (Windows: made by the
+ * parent in this process while it was suspended) is taken over. The start
+ * is on a 64 KiB boundary and the size whole pages. ret->data 1 when kept;
+ * an error says why not, and what holds the range. On macOS nothing below
+ * 4 GiB can be kept. */
+void wbx_keep_range(uintptr_t start, uintptr_t size, mb_return *ret);
+/* Whether [start, start+size) can be had for a guest's memory now: ret->data
+ * 1 when it is free or kept by this process, 0 when something holds part of
+ * it, written into out (each region, with its module or file when it has
+ * one). For a frontend to ask before it makes a guest whose memory is low. */
+void wbx_range_holders(uintptr_t start, uintptr_t size, char *out, uintptr_t outsz, mb_return *ret);
+/* The range a guest image's memory takes with this layout, as
+ * wbx_create_host makes it: *start and *size. An image that is not a guest
+ * is an error. Reads the image only. */
+void wbx_layout_range(const uint8_t *image, uintptr_t len, const mb_memory_layout_template *layout,
+                      uintptr_t *start, uintptr_t *size, mb_return *ret);
 /* The core log: copy everything any guest writes to stdout/stderr into this
  * file (UTF-8 path, appended, flushed per write) until called with NULL. */
 void wbx_set_output_file(const char *path, mb_return *ret);
