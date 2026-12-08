@@ -19,8 +19,8 @@ guest_wbx = custom_target('guest.wbx',
 # refused with a 4 GiB arena (its block would cover it); linked at 0x8048000
 # (not a 64 KiB boundary), refused by the host and by check-wbx.sh. x86-64
 # only: an aarch64 guest cannot be linked that far from its thread pointer
-# slot.
-if host_machine.cpu_family() == 'x86_64'
+# slot. Not on macOS, which reserves a program's lowest 4 GiB (__PAGEZERO).
+if host_machine.cpu_family() == 'x86_64' and host_machine.system() != 'darwin'
   guest_low_wbx = custom_target('guest-low.wbx',
     input: 'guest.c',
     output: 'guest-low.wbx',

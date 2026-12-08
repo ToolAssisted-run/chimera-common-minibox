@@ -572,6 +572,10 @@ const char *mb_block_start_refusal(mb_range addr) {
 	} else {
 #if defined(__aarch64__)
 		return "a block below 4 GiB is for x86-64 guests only (an aarch64 guest reaches its thread pointer slot with adrp)";
+#elif defined(__APPLE__)
+		/* every 64-bit program on macOS has its lowest 4 GiB reserved by the
+		 * system (the __PAGEZERO segment), so nothing can be mapped there */
+		return "a block below 4 GiB cannot be made on macOS, where the system reserves a program's lowest 4 GiB (__PAGEZERO)";
 #else
 		if (start < 0x10000ull || (start & 0xffffull)) return "a block below 4 GiB must start on a 64 KiB boundary, at 64 KiB or above";
 #endif

@@ -508,6 +508,10 @@ block starts at the guest image's lowest loaded page (section 1). Since
 - on an aarch64 host, below 4 GiB not at all: an aarch64 guest reaches its
   thread pointer slot (0x36ef0000000) with adrp, which reaches 4 GiB either
   way, so a low image could not be linked;
+- on macOS, below 4 GiB not at all: the system reserves every 64-bit
+  program's lowest 4 GiB (the __PAGEZERO segment), so nothing can be mapped
+  there (found by CI on 2026-12-08; a Chimera linked with a smaller
+  __PAGEZERO could lift this later);
 
 and in no case over the interop area (0x35f00000000 and the 128 KiB after
 it), the thread pointer slot, or 0x7ffe0000-0x7fff0000, where Windows keeps
