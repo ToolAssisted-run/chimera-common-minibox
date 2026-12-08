@@ -80,12 +80,16 @@ enum {
 };
 
 /* The kinds of GL name, one namespace each, in the host's order. Programs and
- * shaders share one. */
+ * shaders share one. Display lists and assembly programs (glGenProgramsARB,
+ * glGenProgramsNV: one namespace) are the compatibility profile's
+ * (2026-12-08); a guest built before them keeps 10 kinds, and the host reads
+ * only the kinds a guest says it keeps. */
 enum {
 	CHIMERA_GL_NAME_TEXTURE, CHIMERA_GL_NAME_BUFFER, CHIMERA_GL_NAME_FRAMEBUFFER,
 	CHIMERA_GL_NAME_RENDERBUFFER, CHIMERA_GL_NAME_SAMPLER, CHIMERA_GL_NAME_QUERY,
 	CHIMERA_GL_NAME_VERTEX_ARRAY, CHIMERA_GL_NAME_PIPELINE, CHIMERA_GL_NAME_TRANSFORM_FEEDBACK,
 	CHIMERA_GL_NAME_PROGRAM,
+	CHIMERA_GL_NAME_LIST, CHIMERA_GL_NAME_ASM_PROGRAM,
 	CHIMERA_GL_NAME_KINDS
 };
 

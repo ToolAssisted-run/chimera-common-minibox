@@ -554,6 +554,18 @@ conformance-low and test_memblock fail; with every low start allowed,
 conformance-low-refused fails. In the Windows 11 VM on jaffanator01:
 see Chimera's design log, "Keeping a core's fixed addresses on Windows".
 
+## The GPU bridge's name marks (2026-12-08, additive)
+
+Not the machine itself, but what a state of a core drawn through the GPU
+bridge holds of it: the guest's table of the highest name of each kind of GL
+object it was handed (`struct ChimeraGlNameMarks`, source/gl/gl-bridge.h) is
+guest memory, so every state carries it. The kinds are 12 from 2026-12-08:
+display lists and assembly shader programs joined the ten there were, for the
+compatibility profile's entry points appended to the bridge's list
+(source/gl/README.md, user-decided, 2026-12-08). The table says how many kinds
+it keeps (`kinds`); a guest built before keeps 10, and its states read as
+they did.
+
 ## Guest fault forwarding (spec v2.1)
 
 A guest may protect pages of its own block (mprotect to read-only or

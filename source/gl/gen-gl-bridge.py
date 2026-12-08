@@ -15,9 +15,11 @@ For each entry point this writes three things:
   gl-bridge-host.inc     the host's answer: cast the struct back and make the
                          real call, on the real device
 
-The set of entry points is not "all of OpenGL" - it is what Flycast's GLES
-renderer actually names, which is about ninety functions. A name that turns up
-later fails loudly at install time rather than silently doing nothing.
+The set of entry points is not "all of OpenGL": it began as what Flycast's
+GLES renderer names, grew with every core, and since 2026-12-08 holds the
+compatibility profile's old entry points too, for a core that asks for that
+kind of context. A name the header does not declare gets no wrapper, and the
+generator says which.
 
 Opcodes are indices into the MASTER list (source/gl/gl-entry-points.txt), not
 into whatever subset a core happens to use, so every core means the same thing
@@ -63,8 +65,12 @@ SHADOWED_UNMAPS = {"glUnmapBuffer", "glUnmapNamedBuffer"}
 def parse_typedefs(header_text):
     """name -> (return type, [(type, name), ...]) from glad's PFN typedefs."""
     pattern = re.compile(
-        r"typedef\s+(.+?)\s*\(GLAD_API_PTR\s*\*\s*PFN(\w+)PROC\)\s*\((.*?)\);",
+        r"typedef\s+([^;\n]+?)\s*\(GLAD_API_PTR\s*\*\s*PFN(\w+)PROC\)\s*\((.*?)\);",
         re.S)
+    # The return type is on the typedef's own line. Matched across lines, a
+    # typedef that is not a PFN one (glad's GLVULKANPROCNV) took everything up
+    # to the next PFN typedef as that one's return type; with the
+    # compatibility profile the next one is glAccum, which the list names.
     out = {}
     for ret, upper, params in pattern.findall(header_text):
         name = "gl" + upper[2:].lower() if False else None  # (see below)
@@ -123,6 +129,9 @@ def read_names(path):
     return out
 
 
+# glGenLists answers the first of `range` names (NAME_MAKERS)
+RANGE = "range"
+
 # The entry points that hand the guest names, and the kind each is (the host
 # keeps the same list in chimera's gl_bridge.cpp, noteNames). Their wrappers
 # raise the guest's marks (GL_OP_NAME_MARKS in gl-bridge.h): (count, list) for
@@ -146,6 +155,10 @@ NAME_MAKERS = {
     "glCreateProgramPipelines": ("CHIMERA_GL_NAME_PIPELINE", "n", "pipelines"),
     "glGenTransformFeedbacks": ("CHIMERA_GL_NAME_TRANSFORM_FEEDBACK", "n", "ids"),
     "glCreateTransformFeedbacks": ("CHIMERA_GL_NAME_TRANSFORM_FEEDBACK", "n", "ids"),
+    "glGenProgramsARB": ("CHIMERA_GL_NAME_ASM_PROGRAM", "n", "programs"),
+    "glGenProgramsNV": ("CHIMERA_GL_NAME_ASM_PROGRAM", "n", "programs"),
+    # a range: the first of `range` names, all handed out at once
+    "glGenLists": ("CHIMERA_GL_NAME_LIST", "range", RANGE),
     "glCreateProgram": ("CHIMERA_GL_NAME_PROGRAM", None, None),
     "glCreateShader": ("CHIMERA_GL_NAME_PROGRAM", None, None),
     "glCreateShaderProgramv": ("CHIMERA_GL_NAME_PROGRAM", None, None),
@@ -307,7 +320,10 @@ def main():
         if name in NAME_MAKERS:
             kind, count, names = NAME_MAKERS[name]
             arg_names = [arg for _, arg in args]
-            if count is not None and (ret != "void" or count not in arg_names or names not in arg_names):
+            if names == RANGE:
+                if ret == "void" or count not in arg_names:
+                    sys.exit(f"{name}: NAME_MAKERS expects it to return the first of `{count}` names")
+            elif count is not None and (ret != "void" or count not in arg_names or names not in arg_names):
                 sys.exit(f"{name}: not the (count, names) shape NAME_MAKERS expects")
             if count is None and ret == "void":
                 sys.exit(f"{name}: NAME_MAKERS expects it to return the name")
@@ -315,7 +331,19 @@ def main():
                     else f"g_bridge(CHIMERA_GL_OP_{name}, 0, 0, 0, 0, 0)")
             fill = body_fill if args else ""
             decl = f"\tstruct {struct} chimera_a;\n" if args else ""
-            if count is not None:
+            if names == RANGE:
+                guest.append(f"""static {ret} GLAD_API_PTR w_{name}({signature})
+{{
+{decl}{fill}	const GLuint chimera_r = (GLuint){call};
+	if (chimera_r != 0 && {count} > 0)
+	{{
+		const GLuint chimera_last = chimera_r + (GLuint)({count} - 1);
+		chimera_gl_mark({kind}, &chimera_last, 1);
+	}}
+	return ({ret})chimera_r;
+}}
+""")
+            elif count is not None:
                 guest.append(f"""static void GLAD_API_PTR w_{name}({signature})
 {{
 {decl}{fill}	{call};

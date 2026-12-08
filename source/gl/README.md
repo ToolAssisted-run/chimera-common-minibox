@@ -98,3 +98,35 @@ host's, in its order. A host too old for the opcode says it has no case for
 it, once, and nothing else changes.
 
 A core picks this up when it is built again against this generator.
+
+## The compatibility profile (user-decided, 2026-12-08)
+
+The bridge's context is the core profile, 3.3 or later, unless a core asks
+for the compatibility profile (Chimera's `video.glProfile`, docs/gpu-bridge.md
+there). A core that runs a program written for the old OpenGL - immediate
+mode, the matrix stacks, fixed-function lighting and texturing, client-side
+arrays, display lists, the assembly shader programs of ARB_vertex_program,
+ARB_fragment_program and NVIDIA's - asks for it and calls those entry points
+through the bridge like any other. The first such core is the Sega Lindbergh's,
+whose games are OpenGL 2.x programs with NVIDIA's Cg.
+
+So the master list has, at its end, every entry point glad's compatibility
+profile of OpenGL 4.6 has and its core profile does not (versions 1.0 to 3.0,
+in glad's loader order), then the four assembly-program extensions' entry
+points that the list did not have: 523 names, the list's places 752 to 1274
+(opcodes 852 to 1374: 100 plus the place, as before). A host generates them
+from a glad made with the compatibility profile; a header without them gives
+no wrapper for them, and the generator says which. On a core-profile context the driver has none
+of them: each call answers 0, as any function the driver lacks does.
+
+Two kinds of name join the marks (`struct ChimeraGlNameMarks`): display lists
+(`glGenLists`, which hands out a range: its wrapper marks the last of it) and
+assembly programs (`glGenProgramsARB`, `glGenProgramsNV`, one namespace). A
+guest built before them says it keeps 10 kinds, and a host reads no more
+than a guest says.
+
+What the old OpenGL reads from the guest's memory after the call that named
+it - a client-side array at the draw, a feedback or selection buffer when the
+render mode changes - is read in place, in the same address space, as a
+buffer's data always was; a guest must keep that memory until it is read, as
+a native program must.

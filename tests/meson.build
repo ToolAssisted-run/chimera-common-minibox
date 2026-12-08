@@ -16,6 +16,9 @@ subdir('unit')
 # and the win64<->sysv64 boundary was only unit-tested in isolation.
 subdir('runner')
 
+# ---- the GPU bridge's list and generator (source/gl) ----
+subdir('gl')
+
 # ---- the Vulkan bridge (its runner on every target; its guest needs the toolchain) ----
 subdir('vk')
 
