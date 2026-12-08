@@ -295,7 +295,7 @@ static int refused_flow(const char *guest) {
 	freader fr = { f };
 	wbx_create_host(&layout, "guest-low-unaligned.wbx", file_read, (uintptr_t)&fr, &r);
 	fclose(f);
-	printf("run_guest: a guest linked at 0x8048000: %s\n", r.error_message[0] ? r.error_message : "(accepted)");
+	printf("run_guest: a guest linked at 0x8048000: %s\n", r.error_message[0] ? (const char *)r.error_message : "(accepted)");
 	CHECK(r.data == 0);
 	CHECK(strstr(r.error_message, "64 KiB boundary") != NULL);
 	if (fails == 0) printf("run_guest: all checks passed\n");
@@ -321,7 +321,7 @@ static int low_flow(const char *guest, bool over_the_page) {
 	wbx_create_host(&layout, "guest-low-0x8040000.wbx", file_read, (uintptr_t)&fr, &r);
 	fclose(f);
 	if (over_the_page) {
-		printf("run_guest: a guest at 0x8040000 with a 4 GiB arena: %s\n", r.error_message[0] ? r.error_message : "(accepted)");
+		printf("run_guest: a guest at 0x8040000 with a 4 GiB arena: %s\n", r.error_message[0] ? (const char *)r.error_message : "(accepted)");
 		CHECK(r.data == 0);
 		CHECK(strstr(r.error_message, "0x7ffe0000") != NULL);
 	} else {
