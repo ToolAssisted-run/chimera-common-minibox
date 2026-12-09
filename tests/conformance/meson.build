@@ -294,8 +294,29 @@ if host_machine.cpu_family() == 'aarch64'
       args: ['-c', 'sh "$0" "$1" 2>&1 | grep "pointer-authentication instructions"', check_wbx, guest_signed_obj],
       suite: 'system',
     )
+    # The linked image is checked whole on guest-v3.c built the same way, with
+    # signing: guest.c reads x18 on purpose (EntryX18, the test of what the
+    # host leaves in it), and check-wbx.sh refuses an image that touches x18.
+    guest_v3_signed_wbx = custom_target('guest-v3-signed.wbx',
+      input: 'guest-v3.c',
+      output: 'guest-v3-signed.wbx',
+      command: [
+        waterbox_guest_link + [waterbox_musl_gcc], waterbox_guest_cflags, waterbox_guest_ldflags,
+        '-std=c11', '-mbranch-protection=standard', '-o', '@OUTPUT@', '@INPUT@', waterbox_emulibc_obj, '-lgcc',
+      ],
+    )
     test('conformance-signed-unsigned', find_program('sh'),
-      args: [check_wbx, guest_signed_wbx],
+      args: [check_wbx, guest_v3_signed_wbx],
+      suite: 'system',
+    )
+    # check-wbx.sh refuses guest.c's image for x18 and for nothing else: the
+    # one function it names is EntryX18, which reads x18 on purpose. Any other
+    # name there (a libgcc member, musl) is code that touches x18 by mistake.
+    test('check-wbx-x18-refused', find_program('sh'),
+      args: ['-c', 'out="$(sh "$0" "$1" 2>&1)"; echo "$out"; ' +
+        'echo "$out" | grep -q "uses x18, which is not the guest" && ' +
+        '[ "$(echo "$out" | grep -c "^ ")" = 1 ] && echo "$out" | grep -q "^ *1  EntryX18$"',
+        check_wbx, guest_wbx],
       suite: 'system',
     )
   endif
