@@ -1947,16 +1947,25 @@ static LONG CALLBACK veh_inner(EXCEPTION_POINTERS *ep) {
 #if defined(__aarch64__)
 			/* musl's a_crash() on aarch64 is udf #0xf4: an illegal instruction to
 			 * Windows, a halt to the guest (as on Linux, handler_other) */
-			const bool halted = code == STATUS_ILLEGAL_INSTRUCTION && *(const uint32_t *)rip == 0x000000f4u;
+			const uint32_t insn = *(const uint32_t *)rip;
+			const bool halted = code == STATUS_ILLEGAL_INSTRUCTION && insn == 0x000000f4u;
+			/* and Windows on ARM raises a brk other than __debugbreak's as an
+			 * illegal instruction, not STATUS_BREAKPOINT (CI, windows arm64,
+			 * 2026-12-09): a breakpoint all the same (brk #imm16: d4200000) */
+			const bool brk = code == STATUS_ILLEGAL_INSTRUCTION && (insn & 0xffe0001fu) == 0xd4200000u;
 #else
 			const bool halted = code == STATUS_PRIVILEGED_INSTRUCTION;
+			const bool brk = false;
 #endif
-			mb_diag_banner(halted ? "the guest halted itself" : "the guest hit an illegal instruction");
+			mb_diag_banner(brk ? "the guest ran a breakpoint instruction"
+			               : halted ? "the guest halted itself" : "the guest hit an illegal instruction");
 			mb_diag("[veh] %s at rip=%p - a hlt here is musl's a_crash(): the guest found its own state corrupt\n",
 			        code == STATUS_PRIVILEGED_INSTRUCTION ? "privileged instruction" : "illegal instruction", (void *)rip);
 			say_ctx_regs(c);
 			if (guest_can_die_here(rip)
-			    && mb_host_guest_death_in_handler(mb_guest_ctx, halted
+			    && mb_host_guest_death_in_handler(mb_guest_ctx, brk
+			           ? "the core stopped at a breakpoint at %p, which a core runs on an error it cannot go on from"
+			           : halted
 			           ? "the core stopped itself after finding its own memory corrupt (a halt at %p)"
 			           : "the core ran an illegal instruction at %p", (void *)rip)) {
 				WC_SP(ep->ContextRecord) = (DWORD64)mb_guest_ctx->esc_rsp;
