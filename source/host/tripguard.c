@@ -1316,8 +1316,26 @@ void mb_tripguard_ensure_altstack(void) {
  * the guest dying too. Anyone else's - a runtime that turns SIGFPE into a
  * managed exception, say - goes to whoever had the signal before. On aarch64
  * a bus error too: a jump to an address that is not a multiple of 4 (a wild
- * call) raises SIGBUS there, where x86-64 faults with SIGSEGV. */
-static struct sigaction g_old_ill, g_old_fpe, g_old_bus;
+ * call) raises SIGBUS there, where x86-64 faults with SIGSEGV.
+ *
+ * And a breakpoint instruction (int3 on x86-64, brk on aarch64), which the
+ * kernel answers with SIGTRAP. Code built to stop for a debugger on a fatal
+ * error runs one - GLib does when an allocation fails - and with no handler
+ * SIGTRAP ends the process: a core's breakpoint took Chimera down with it
+ * (chimera#761). In guest code it is now the guest's death, "a breakpoint
+ * at" the instruction (2026-12-09). */
+static struct sigaction g_old_ill, g_old_fpe, g_old_bus, g_old_trap;
+
+/* Where the breakpoint instruction is. On x86-64 int3 is a trap: the kernel
+ * reports the instruction after it, so the one-byte int3 (0xcc) is one back.
+ * aarch64's brk reports its own address. */
+static uintptr_t breakpoint_at(uintptr_t pc) {
+#if defined(__x86_64__)
+	return *(const volatile unsigned char *)(pc - 1) == 0xcc ? pc - 1 : pc;
+#else
+	return pc;
+#endif
+}
 
 #if defined(__aarch64__)
 /* The udf a fault trampoline ends with (guarded_aarch64.S): the guest's
@@ -1350,7 +1368,8 @@ static void handler_other_body(int sig, siginfo_t *info, void *ucontext) {
 		/* host C from here on, which needs the host's %fs */
 		if (mb_guest_ctx->fs_swap && mb_guest_ctx->host_fs) mb_wrfsbase(mb_guest_ctx->host_fs);
 #endif
-		mb_diag_banner(sig == SIGILL ? "the guest ran an illegal instruction" : sig == SIGBUS ? "a bus error in guest code" : "the guest divided by zero");
+		mb_diag_banner(sig == SIGILL ? "the guest ran an illegal instruction" : sig == SIGBUS ? "a bus error in guest code"
+		               : sig == SIGTRAP ? "the guest ran a breakpoint instruction" : "the guest divided by zero");
 		say_uc_regs(uc);
 #if defined(__aarch64__)
 		/* musl's a_crash() on aarch64 (arch/waterbox_aarch64): udf #0xf4, the
@@ -1369,6 +1388,9 @@ static void handler_other_body(int sig, siginfo_t *info, void *ucontext) {
 			: sig == SIGBUS
 			? mb_host_guest_death_in_handler(mb_guest_ctx, "the core crashed: a bus error at address %p (at %p)",
 				info->si_addr, (void *)rip)
+			: sig == SIGTRAP
+			? mb_host_guest_death_in_handler(mb_guest_ctx, "the core stopped at a breakpoint at %p, which a core "
+				"runs on an error it cannot go on from", (void *)breakpoint_at(rip))
 			: mb_host_guest_death_in_handler(mb_guest_ctx, "the core divided by zero at %p", (void *)rip);
 		if (escapable) {
 				UC_SP(uc) = mb_guest_ctx->esc_rsp;
@@ -1377,9 +1399,15 @@ static void handler_other_body(int sig, siginfo_t *info, void *ucontext) {
 			return;
 		}
 	}
-	const struct sigaction *old = sig == SIGILL ? &g_old_ill : sig == SIGBUS ? &g_old_bus : &g_old_fpe;
+	const struct sigaction *old = sig == SIGILL ? &g_old_ill : sig == SIGBUS ? &g_old_bus
+		: sig == SIGTRAP ? &g_old_trap : &g_old_fpe;
 	if (old->sa_flags & SA_SIGINFO) old->sa_sigaction(sig, info, ucontext);
-	else if (old->sa_handler == SIG_DFL || old->sa_handler == SIG_IGN) signal(sig, SIG_DFL);   /* the instruction runs again and the default takes it */
+	else if (old->sa_handler == SIG_DFL || old->sa_handler == SIG_IGN) {
+		signal(sig, SIG_DFL);   /* the instruction runs again and the default takes it */
+		/* except x86-64's int3, a trap: the instruction after it runs next, so
+		 * the default is sent, to arrive once this handler returns */
+		if (sig == SIGTRAP) raise(SIGTRAP);
+	}
 	else old->sa_handler(sig);
 }
 
@@ -1511,7 +1539,7 @@ MB_GS_WRAP(handler_stop)
  * are wrapped: on the thread running a guest, with the guest's pointer in,
  * the host's goes in for the handler and whatever was there comes back after.
  * Anywhere else the handler is called as it was. The faults miniBox serves
- * itself (SIGSEGV, SIGBUS, SIGILL, SIGFPE) are not wrapped here: those
+ * itself (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP) are not wrapped here: those
  * handlers already know.
  *
  * The wrapped handlers also take SA_ONSTACK, for the same reason miniBox's own
@@ -1554,7 +1582,7 @@ MB_GS_WRAP(handler_foreign)
 static void wrap_foreign_handlers(void) {
 	for (int sig = 1; sig < NSIG; sig++) {
 		if (sig == SIGKILL || sig == SIGSTOP || sig == SIGSEGV || sig == SIGBUS
-		    || sig == SIGILL || sig == SIGFPE) continue;
+		    || sig == SIGILL || sig == SIGFPE || sig == SIGTRAP) continue;
 		struct sigaction old;
 		if (sigaction(sig, NULL, &old) != 0) continue;
 		const bool has_handler = (old.sa_flags & SA_SIGINFO)
@@ -1580,7 +1608,7 @@ static void wrap_foreign_handlers(void) {
 static void foreign_handlers_onstack(void) {
 	for (int sig = 1; sig < NSIG; sig++) {
 		if (sig == SIGKILL || sig == SIGSTOP || sig == SIGSEGV || sig == SIGBUS
-		    || sig == SIGILL || sig == SIGFPE) continue;
+		    || sig == SIGILL || sig == SIGFPE || sig == SIGTRAP) continue;
 		struct sigaction old;
 		if (sigaction(sig, NULL, &old) != 0) continue;
 		const bool has_handler = (old.sa_flags & SA_SIGINFO)
@@ -1611,7 +1639,8 @@ static void initialize(void) {
 	other.sa_sigaction = handler_other;
 	other.sa_flags = SA_ONSTACK | SA_SIGINFO;
 	sigfillset(&other.sa_mask);
-	if (sigaction(SIGILL, &other, &g_old_ill) != 0 || sigaction(SIGFPE, &other, &g_old_fpe) != 0) {
+	if (sigaction(SIGILL, &other, &g_old_ill) != 0 || sigaction(SIGFPE, &other, &g_old_fpe) != 0
+	    || sigaction(SIGTRAP, &other, &g_old_trap) != 0) {
 		perror("miniBox sigaction"); abort();
 	}
 #if defined(__aarch64__) && !defined(__APPLE__)
@@ -1962,6 +1991,29 @@ static LONG CALLBACK veh_inner(EXCEPTION_POINTERS *ep) {
 		return EXCEPTION_CONTINUE_SEARCH;
 	}
 #endif
+	if (code == STATUS_BREAKPOINT) {
+		/* A breakpoint instruction (int3, brk) in guest code: the guest's death,
+		 * as SIGTRAP is on Linux (handler_other). Unhandled it ended the process
+		 * (chimera#761). Windows reports the instruction itself, int3 included.
+		 * Anyone else's - a debugger's own, a host's __debugbreak - goes on to
+		 * the next handler as before. */
+		const uintptr_t rip = (uintptr_t)WC_PC(ep->ContextRecord);
+		if (guest_can_die_here(rip)) {
+			int phase_before;
+			if (!report_begin(ep, &phase_before)) return EXCEPTION_CONTINUE_SEARCH;
+			mb_diag_banner("the guest ran a breakpoint instruction");
+			say_ctx_regs(ep->ContextRecord);
+			if (mb_host_guest_death_in_handler(mb_guest_ctx, "the core stopped at a breakpoint at %p, which a core "
+			        "runs on an error it cannot go on from", ep->ExceptionRecord->ExceptionAddress)) {
+				WC_SP(ep->ContextRecord) = (DWORD64)mb_guest_ctx->esc_rsp;
+				WC_PC(ep->ContextRecord) = (DWORD64)(uintptr_t)&mb_guarded_escape;
+				report_end(phase_before);
+				return EXCEPTION_CONTINUE_EXECUTION;
+			}
+			report_end(phase_before);
+		}
+		return EXCEPTION_CONTINUE_SEARCH;
+	}
 	if (code == STATUS_INTEGER_DIVIDE_BY_ZERO || code == STATUS_INTEGER_OVERFLOW) {
 		const uintptr_t rip = (uintptr_t)WC_PC(ep->ContextRecord);
 		if (guest_can_die_here(rip)) {

@@ -850,6 +850,11 @@ __asm__(
 	"Ud2:\n"
 	"\tudf #0\n"
 	"\tret\n"
+	/* a breakpoint, as code built to stop for a debugger runs one */
+	".globl Breakpoint\n.type Breakpoint,%function\n"
+	"Breakpoint:\n"
+	"\tbrk #0\n"
+	"\tret\n"
 	".globl UnknownSyscall\n.type UnknownSyscall,%function\n"
 	"UnknownSyscall:\n"
 	"\tstp x29, x30, [sp, #-16]!\n"
@@ -887,6 +892,12 @@ __asm__(
 	".globl Ud2\n.type Ud2,@function\n"
 	"Ud2:\n"
 	"\tud2\n"
+	"\tret\n"
+	/* a breakpoint, as code built to stop for a debugger runs one
+	 * (GLib's G_BREAKPOINT on an allocation that failed, chimera#761) */
+	".globl Breakpoint\n.type Breakpoint,@function\n"
+	"Breakpoint:\n"
+	"\tint3\n"
 	"\tret\n"
 	".globl DivideByZero\n.type DivideByZero,@function\n"
 	"DivideByZero:\n"

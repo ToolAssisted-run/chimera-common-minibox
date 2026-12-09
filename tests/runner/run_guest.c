@@ -1070,6 +1070,7 @@ static void guest_deaths_are_survived(const char *path) {
 		{ "Abort", "aborted" },
 		{ "Halt", "stopped itself" },
 		{ "Ud2", "illegal instruction" },
+		{ "Breakpoint", "stopped at a breakpoint at" },
 #if defined(__x86_64__)   /* aarch64 integer division by zero does not trap: it answers 0 */
 		{ "DivideByZero", "divided by zero" },
 #endif
@@ -1102,6 +1103,16 @@ static void guest_deaths_are_survived(const char *path) {
 		 * first, the others say nothing - and Init's lines are not theirs */
 		if (strcmp(deaths[i].name, "Abort") == 0) CHECK(strstr(why, "these are my last words") != NULL);
 		else CHECK(strstr(why, "It said") == NULL);
+		if (strcmp(deaths[i].name, "Breakpoint") == 0) {
+			/* at the instruction itself, not the one after (x86-64's int3 is a
+			 * trap): the export's own address, not the adapter that calls it */
+			mb_return raw;
+			wbx_get_proc_addr_raw(h, "Breakpoint", &raw);
+			char at[64];
+			snprintf(at, sizeof at, "a breakpoint at %p,", (void *)raw.data);
+			CHECK(raw.data != 0);
+			CHECK(strstr(why, at) != NULL);
+		}
 		CHECK(strstr(why, "Init done") == NULL);
 		CHECK(Alive() == 0);   /* refused: nothing runs in a dead machine */
 

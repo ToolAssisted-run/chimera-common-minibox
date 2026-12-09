@@ -664,6 +664,14 @@ can do to the process that hosts it.
 - The OS refusing a protection change a tracked write needs (on Linux,
   vm.max_map_count) is the guest's death with that reason.
 - A load that fails after it replaced memory poisons the machine (section 6).
+- A breakpoint instruction in guest code (int3 on x86-64, brk on aarch64) is
+  the guest's death, "the core stopped at a breakpoint at <address>", with the
+  address of the instruction itself (2026-12-09, chimera#761). Code built to
+  stop for a debugger on a fatal error runs one; GLib does when an allocation
+  fails. Before, it ended the process: SIGTRAP on Linux and macOS, an
+  unhandled breakpoint exception (0x80000003) on Windows. A breakpoint in host
+  code goes where it went before: to the handler installed before miniBox's,
+  or the system's default.
 - Not done: on Windows a guest stack that overflows into its guard page still
   ends the process. Windows builds the exception record on that same stack,
   and its dispatcher and the handler need more room than a guard page has.
