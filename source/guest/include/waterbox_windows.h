@@ -313,11 +313,11 @@ void wbx_windows_release(void) { wbx_win_holding = 0; }
  * stdio: a core may put its own fopen in front of the game's files (to keep
  * them in its memory, as the RSDK cores do), and the kit's writes must reach
  * the file Chimera opened, not the core's. Buffered; at counts what was
- * written (the zip's offsets) */
+ * written (the zip's offsets), in 64 bits: a disk image is past 4 GiB */
 typedef struct wbx_out
 {
 	long fd;
-	uint32_t at;
+	uint64_t at;
 	size_t n;
 	int bad;
 	char buf[4096];
@@ -344,7 +344,7 @@ static void wbx_out_flush(wbx_out *o)
 static void wbx_out_put(wbx_out *o, const void *p, size_t len)
 {
 	const char *c = (const char *)p;
-	o->at += (uint32_t)len;
+	o->at += (uint64_t)len;
 	while (len > 0)
 	{
 		if (o->n == sizeof o->buf) wbx_out_flush(o);
@@ -369,10 +369,43 @@ static int wbx_sd_streams(void) { return WBX_CORE(ReadSaveDataFile) && WBX_CORE(
 static int wbx_sd_have(void) { return WBX_CORE(GetSaveDataFileCount) && WBX_CORE(GetSaveDataFileName) && WBX_CORE(GetSaveDataFileSize) &&
 	(wbx_sd_streams() || WBX_CORE(GetSaveDataFileBuffer)); }
 
-/* a file's bytes, written to f: whole, or a window at a time */
+/* The zip's CRC-32, eight bytes a step from eight tables made the first time
+ * (slicing by 8), and only in the first pass: a bit a step in both passes, as
+ * it was, made the export ten times as slow (44 MB a second where it is now
+ * 470, on one computer: two minutes for a disk image of 5 GiB). In invisible
+ * memory, as all the kit keeps. */
+ECL_INVISIBLE static uint32_t wbx_crc_table[8][256];
+ECL_INVISIBLE static int wbx_crc_made;
+static uint32_t wbx_crc32(uint32_t crc, const uint8_t *p, int64_t n)
+{
+	uint32_t (*t)[256] = wbx_crc_table;
+	if (!wbx_crc_made)
+	{
+		for (uint32_t i = 0; i < 256; i++)
+		{
+			uint32_t c = i;
+			for (int b = 0; b < 8; b++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+			t[0][i] = c;
+		}
+		for (uint32_t i = 0; i < 256; i++)
+			for (int k = 1; k < 8; k++) t[k][i] = (t[k - 1][i] >> 8) ^ t[0][t[k - 1][i] & 0xFF];
+		wbx_crc_made = 1;
+	}
+	for (; n >= 8; p += 8, n -= 8)
+	{
+		const uint32_t a = crc ^ ((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24);
+		const uint32_t b = (uint32_t)p[4] | (uint32_t)p[5] << 8 | (uint32_t)p[6] << 16 | (uint32_t)p[7] << 24;
+		crc = t[7][a & 0xFF] ^ t[6][(a >> 8) & 0xFF] ^ t[5][(a >> 16) & 0xFF] ^ t[4][a >> 24] ^
+			t[3][b & 0xFF] ^ t[2][(b >> 8) & 0xFF] ^ t[1][(b >> 16) & 0xFF] ^ t[0][b >> 24];
+	}
+	for (; n > 0; p++, n--) crc = (crc >> 8) ^ t[0][(crc ^ *p) & 0xFF];
+	return crc;
+}
+
+/* a file's bytes: their CRC (the first pass), or written to f (the second),
+ * whole or a window at a time */
 static int wbx_sd_copy(int32_t i, wbx_out *f, uint32_t *crc_out, int64_t size)
 {
-	static const uint32_t poly = 0xEDB88320u;
 	uint32_t crc = 0xFFFFFFFFu;
 	int64_t done = 0;
 	while (done < size)
@@ -396,11 +429,7 @@ static int wbx_sd_copy(int32_t i, wbx_out *f, uint32_t *crc_out, int64_t size)
 			src += done;
 			n = size - done;
 		}
-		for (int64_t k = 0; k < n; k++)
-		{
-			crc ^= src[k];
-			for (int b = 0; b < 8; b++) crc = (crc >> 1) ^ (poly & (0u - (crc & 1u)));
-		}
+		if (crc_out) crc = wbx_crc32(crc, src, n);
 		if (f) wbx_out_put(f, src, (size_t)n);
 		done += n;
 	}
@@ -410,47 +439,94 @@ static int wbx_sd_copy(int32_t i, wbx_out *f, uint32_t *crc_out, int64_t size)
 
 static void wbx_le16(wbx_out *f, uint32_t v) { const unsigned char b[2] = {(unsigned char)(v & 0xFF), (unsigned char)((v >> 8) & 0xFF)}; wbx_out_put(f, b, 2); }
 static void wbx_le32(wbx_out *f, uint32_t v) { wbx_le16(f, v & 0xFFFF); wbx_le16(f, v >> 16); }
+static void wbx_le64(wbx_out *f, uint64_t v) { wbx_le32(f, (uint32_t)v); wbx_le32(f, (uint32_t)(v >> 32)); }
+
+/* A size, or a place in the zip, of 4 GiB - 1 or more does not fit the 32 bits
+ * the zip format first gave it: the field says 0xFFFFFFFF, and the value is in
+ * the entry's zip64 field instead (zip64: the format's extension for files and
+ * zips past 4 GiB, its version 4.5). A test may lower the limit, to make zip64
+ * records with small files. */
+#ifndef WBX_SD_ZIP64_FROM
+#define WBX_SD_ZIP64_FROM 0xFFFFFFFFu
+#endif
+static int wbx_sd_fits(uint64_t v) { return v < (uint64_t)(WBX_SD_ZIP64_FROM); }
+
+/* what the second pass needs of each file: where its header is, its size and its CRC */
+#define WBX_SD_MAX 256
+ECL_INVISIBLE static uint64_t wbx_sd_at[WBX_SD_MAX], wbx_sd_size[WBX_SD_MAX];
+ECL_INVISIBLE static uint32_t wbx_sd_crc[WBX_SD_MAX];
 
 /* Always a zip of the files, one file too, each stored as it is under the
  * core's own name (Chimera issue 716, owner, 2026-12-02): the zip may be named
  * anything, and a project's save data slot opens it and gives the core each
  * file under the name it exported, which a core that takes only its own
- * names needs. Before, one file was written as it is. */
+ * names needs. Before, one file was written as it is.
+ *
+ * A file of any size (owner, 2026-12-10, for a hard disk with a system on
+ * it, Chimera issue 788): a value that does not fit 32 bits goes in zip64
+ * fields, and only then, so a zip of small files is the one written before,
+ * byte for byte. An entry with a zip64 field says version 4.5 in both its
+ * headers; its local header has both sizes in it, as the format asks, and
+ * its central one the values that do not fit, in the format's order (size,
+ * size stored, place). A central directory past 4 GiB adds the zip64 end
+ * record and its locator before the end record. Before, a file over 2 GiB
+ * was refused. */
 static int wbx_sd_write(wbx_out *f)
 {
 	const int32_t n = WBX_CORE(GetSaveDataFileCount)();
 	if (n <= 0) { wbx_window_error("kit.savedata.none"); return -1; }
-	uint32_t offsets[256], crcs[256];
-	int32_t count = n < 256 ? n : 256;
+	const int32_t count = n < WBX_SD_MAX ? n : WBX_SD_MAX;
 	for (int32_t i = 0; i < count; i++)
 	{
 		const char *name = WBX_CORE(GetSaveDataFileName)(i);
 		const int64_t size = WBX_CORE(GetSaveDataFileSize)(i);
-		if (!name || size < 0 || size > 0x7FFFFFFF) { wbx_window_error("kit.savedata.not_written"); return -1; }
+		if (!name || size < 0) { wbx_window_error("kit.savedata.not_written"); return -1; }
 		uint32_t crc = 0;
 		if (wbx_sd_copy(i, NULL, &crc, size) != 0) { wbx_window_error("kit.savedata.not_written"); return -1; }
-		crcs[i] = crc;
-		offsets[i] = f->at;
+		const uint64_t at = f->at, bytes = (uint64_t)size;
+		wbx_sd_at[i] = at;
+		wbx_sd_size[i] = bytes;
+		wbx_sd_crc[i] = crc;
+		const int big = !wbx_sd_fits(bytes), z64 = big || !wbx_sd_fits(at);
+		const uint32_t s32 = big ? 0xFFFFFFFFu : (uint32_t)bytes;
 		const size_t nl = strlen(name);
-		wbx_le32(f, 0x04034b50u); wbx_le16(f, 10); wbx_le16(f, 0); wbx_le16(f, 0); wbx_le16(f, 0); wbx_le16(f, 0x21);
-		wbx_le32(f, crc); wbx_le32(f, (uint32_t)size); wbx_le32(f, (uint32_t)size); wbx_le16(f, (uint32_t)nl); wbx_le16(f, 0);
+		wbx_le32(f, 0x04034b50u); wbx_le16(f, z64 ? 45 : 10); wbx_le16(f, 0); wbx_le16(f, 0); wbx_le16(f, 0); wbx_le16(f, 0x21);
+		wbx_le32(f, crc); wbx_le32(f, s32); wbx_le32(f, s32); wbx_le16(f, (uint32_t)nl); wbx_le16(f, big ? 20 : 0);
 		wbx_out_put(f, name, nl);
+		if (big) { wbx_le16(f, 1); wbx_le16(f, 16); wbx_le64(f, bytes); wbx_le64(f, bytes); }
 		if (wbx_sd_copy(i, f, NULL, size) != 0) { wbx_window_error("kit.savedata.not_written"); return -1; }
 	}
-	const uint32_t central = f->at;
+	const uint64_t central = f->at;
 	for (int32_t i = 0; i < count; i++)
 	{
 		const char *name = WBX_CORE(GetSaveDataFileName)(i);
-		const uint32_t size = (uint32_t)WBX_CORE(GetSaveDataFileSize)(i);
 		const size_t nl = strlen(name);
-		wbx_le32(f, 0x02014b50u); wbx_le16(f, 20); wbx_le16(f, 10); wbx_le16(f, 0); wbx_le16(f, 0); wbx_le16(f, 0); wbx_le16(f, 0x21);
-		wbx_le32(f, crcs[i]); wbx_le32(f, size); wbx_le32(f, size); wbx_le16(f, (uint32_t)nl); wbx_le16(f, 0); wbx_le16(f, 0);
-		wbx_le16(f, 0); wbx_le16(f, 0); wbx_le32(f, 0); wbx_le32(f, offsets[i]);
+		const uint64_t at = wbx_sd_at[i], bytes = wbx_sd_size[i];
+		const int big = !wbx_sd_fits(bytes), far = !wbx_sd_fits(at);
+		const uint32_t s32 = big ? 0xFFFFFFFFu : (uint32_t)bytes;
+		const uint32_t extra = (big ? 16u : 0u) + (far ? 8u : 0u);
+		wbx_le32(f, 0x02014b50u); wbx_le16(f, extra ? 45 : 20); wbx_le16(f, extra ? 45 : 10); wbx_le16(f, 0); wbx_le16(f, 0); wbx_le16(f, 0); wbx_le16(f, 0x21);
+		wbx_le32(f, wbx_sd_crc[i]); wbx_le32(f, s32); wbx_le32(f, s32); wbx_le16(f, (uint32_t)nl); wbx_le16(f, extra ? 4 + extra : 0); wbx_le16(f, 0);
+		wbx_le16(f, 0); wbx_le16(f, 0); wbx_le32(f, 0); wbx_le32(f, far ? 0xFFFFFFFFu : (uint32_t)at);
 		wbx_out_put(f, name, nl);
+		if (extra)
+		{
+			wbx_le16(f, 1); wbx_le16(f, extra);
+			if (big) { wbx_le64(f, bytes); wbx_le64(f, bytes); }
+			if (far) wbx_le64(f, at);
+		}
 	}
-	const uint32_t end = f->at;
+	const uint64_t end = f->at, length = end - central;
+	if (!wbx_sd_fits(central) || !wbx_sd_fits(length))
+	{
+		/* the zip64 end record (its size counts from after its size field)
+		 * and the locator that says where it is */
+		wbx_le32(f, 0x06064b50u); wbx_le64(f, 44); wbx_le16(f, 45); wbx_le16(f, 45); wbx_le32(f, 0); wbx_le32(f, 0);
+		wbx_le64(f, (uint64_t)count); wbx_le64(f, (uint64_t)count); wbx_le64(f, length); wbx_le64(f, central);
+		wbx_le32(f, 0x07064b50u); wbx_le32(f, 0); wbx_le64(f, end); wbx_le32(f, 1);
+	}
 	wbx_le32(f, 0x06054b50u); wbx_le16(f, 0); wbx_le16(f, 0); wbx_le16(f, (uint32_t)count); wbx_le16(f, (uint32_t)count);
-	wbx_le32(f, end - central); wbx_le32(f, central); wbx_le16(f, 0);
+	wbx_le32(f, wbx_sd_fits(length) ? (uint32_t)length : 0xFFFFFFFFu); wbx_le32(f, wbx_sd_fits(central) ? (uint32_t)central : 0xFFFFFFFFu); wbx_le16(f, 0);
 	return f->bad ? (wbx_window_error("kit.savedata.not_written"), -1) : 0;
 }
 

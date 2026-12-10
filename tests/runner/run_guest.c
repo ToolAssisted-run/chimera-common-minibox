@@ -1319,7 +1319,53 @@ static int functions_flow(const char *path) {
 	return fails ? 1 : 0;
 }
 
+/* ---- Export Save Data through the windows kit (kit-savedata.c) -------------
+ * run_guest --savedata <guest.wbx> <out.zip> <size>...: the guest's files are
+ * given these sizes, and the kit's window writes them into out.zip as Chimera
+ * asks for it: the file mounted for writing on the disk, the request sent,
+ * the file unmounted. A size written <size>/<place> is a file the core serves
+ * no further than that place. The window's answers are printed, for
+ * kit_savedata.py, which reads the zip. */
+typedef uintptr_t (MB_GUEST_ABI *winreq_fn)(int32_t);
+typedef void (MB_GUEST_ABI *setfile_fn)(int32_t, int64_t);
+static const char *win_call(mb_host *h, const char *req) {
+	const size_t n = strlen(req);
+	const uintptr_t at = ((winreq_fn)proc(h, "WindowRequestBuffer"))((int32_t)n);
+	if (at == 0) return NULL;
+	memcpy((void *)at, req, n);
+	return (const char *)((winreq_fn)proc(h, "WindowRequest"))((int32_t)n);
+}
+
+static int savedata_flow(const char *path, const char *out, int n, char **sizes) {
+	mb_return r;
+	mb_host *h = make_host(path, 0x5A7E);
+	wbx_activate_host(h, &r);
+	CHECK(((init_fn)proc(h, "Init"))() == 1);
+	seal_and_activate(h);
+	for (int i = 0; i < n; i++) {
+		char *rest = NULL;
+		((setfile_fn)proc(h, "TestSetFile"))(i, (int64_t)strtoll(sizes[i], &rest, 10));
+		if (rest && *rest == '/') ((setfile_fn)proc(h, "TestFailAt"))(i, (int64_t)strtoll(rest + 1, NULL, 10));
+	}
+	const char *a = win_call(h, "{\"op\":\"get\",\"window\":\"kit.savedata\"}");
+	CHECK(a != NULL);
+	printf("get: %s\n", a ? a : "");
+	wbx_mount_file_path_writable(h, "export.zip", out, &r);
+	CHECK(!r.error_message[0]);
+	a = win_call(h, "{\"op\":\"file\",\"window\":\"kit.savedata\",\"purpose\":\"export\",\"mode\":\"write\","
+		"\"file\":\"export.zip\",\"name\":\"export.zip\"}");
+	CHECK(a != NULL);
+	printf("file: %s\n", a ? a : "");
+	fflush(stdout);
+	wbx_unmount_file(h, "export.zip", NULL, 0, &r);
+	CHECK(!r.error_message[0]);
+	wbx_deactivate_host(h, &r);
+	wbx_destroy_host(h, &r);
+	return fails ? 1 : 0;
+}
+
 int main(int argc, char **argv) {
+	if (argc > 3 && strcmp(argv[1], "--savedata") == 0) return savedata_flow(argv[2], argv[3], argc - 4, argv + 4);
 	if (argc > 2 && strcmp(argv[1], "--abort-child") == 0) return abort_child(argv[2]);
 	if (argc > 2 && strcmp(argv[1], "--stop") == 0) return stop_flow(argv[2]);
 #ifndef _WIN32

@@ -68,6 +68,9 @@ meson setup build/meson-linux            # builds musl, the host, and the guests
 # (on aarch64 it also fetches the GCC source matching the guest compiler, for
 # the guest's libgcc: its quad-precision routines must leave x18 alone)
 meson test  -C build/meson-linux
+# the kit's Export Save Data with files of 2, 3 and 5 GiB (about 9.7 GB of
+# free disk and a few minutes; skipped without the variable):
+MINIBOX_BIG_TESTS=1 meson test -C build/meson-linux conformance-kit-savedata-big
 # C++ cores (optional): also builds libstdc++ for the guest (~75 CPU-seconds,
 # fetches the GCC source matching the host compiler; see docs/ATTRIBUTION.md)
 meson setup build/meson-cpp -Dguest_cpp=true

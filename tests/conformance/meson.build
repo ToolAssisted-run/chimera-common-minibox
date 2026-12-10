@@ -258,6 +258,54 @@ test('conformance-kit-functions', run_guest,
   timeout: 60,
 )
 
+# Export Save Data through the windows kit (waterbox_windows.h): a core's
+# files written into a zip by the kit's window as Chimera asks for it
+# (run_guest --savedata), and the zip read by kit_savedata.py, which says what
+# each case checks. Three builds of one core: its files served a window at a
+# time; served whole; and with the kit's zip64 limit lowered to 64 KiB, so the
+# zip64 records are made and read with small files on every run. The case with
+# files of 2, 3 and 5 GiB needs about 9.7 GB of disk and some minutes, so it
+# runs only with MINIBOX_BIG_TESTS=1 in the environment and is skipped otherwise.
+kit_savedata_deps = files('../../source/guest/include/waterbox_windows.h')
+kit_savedata_cmd = [waterbox_guest_link + [waterbox_musl_gcc], waterbox_guest_cflags, waterbox_guest_ldflags,
+  '-std=c11', '-Werror=implicit-function-declaration']
+kit_savedata_stream_wbx = custom_target('kit-savedata-stream.wbx',
+  input: 'kit-savedata.c',
+  output: 'kit-savedata-stream.wbx',
+  depend_files: kit_savedata_deps,
+  command: [kit_savedata_cmd, '-o', '@OUTPUT@', '@INPUT@', waterbox_emulibc_obj, '-lgcc'],
+)
+kit_savedata_whole_wbx = custom_target('kit-savedata-whole.wbx',
+  input: 'kit-savedata.c',
+  output: 'kit-savedata-whole.wbx',
+  depend_files: kit_savedata_deps,
+  command: [kit_savedata_cmd, '-DWHOLE', '-o', '@OUTPUT@', '@INPUT@', waterbox_emulibc_obj, '-lgcc'],
+)
+kit_savedata_zip64_wbx = custom_target('kit-savedata-zip64.wbx',
+  input: 'kit-savedata.c',
+  output: 'kit-savedata-zip64.wbx',
+  depend_files: kit_savedata_deps,
+  command: [kit_savedata_cmd, '-DWBX_SD_ZIP64_FROM=65536', '-o', '@OUTPUT@', '@INPUT@', waterbox_emulibc_obj, '-lgcc'],
+)
+kit_savedata_py = files('kit_savedata.py')
+test('conformance-kit-savedata', find_program('python3'),
+  args: [kit_savedata_py, 'classic', run_guest, meson.current_build_dir() / 'kit-savedata-classic',
+    kit_savedata_stream_wbx, kit_savedata_whole_wbx],
+  suite: 'system',
+  timeout: 60,
+)
+test('conformance-kit-savedata-zip64', find_program('python3'),
+  args: [kit_savedata_py, 'zip64-small', run_guest, meson.current_build_dir() / 'kit-savedata-zip64',
+    kit_savedata_zip64_wbx, kit_savedata_stream_wbx],
+  suite: 'system',
+  timeout: 60,
+)
+test('conformance-kit-savedata-big', find_program('python3'),
+  args: [kit_savedata_py, 'big', run_guest, meson.current_build_dir() / 'kit-savedata-big', kit_savedata_stream_wbx],
+  suite: 'system',
+  timeout: 1800,
+)
+
 # aarch64: return-address signing, which the distribution's libgcc is built
 # with. A signed address is made with a key the host picks for each process,
 # so one left in guest memory is another number in the next process, and the
