@@ -123,6 +123,22 @@ or a group of devices, and every extension nobody has asked for.
   destroyed, newest first, then the device and the instance, and the ordinal
   moves - so every handle in the loaded memory names nothing. A core asks
   `chimera_vk_context_id`, sees it changed, and makes its objects again.
+- **The new context is numbered from the state, not the process**
+  (2026-12-11). The guest keeps the highest ordinal of any handle it was
+  given in its own memory (`VKB_OP_CONTEXT_MARK`, `vk-guest.c`), and the host
+  raises it as it hands out handles. After a load the new context's ordinal
+  is one past the restored state's mark: every handle that state holds still
+  names nothing, and two loads of the same state give a core that makes its
+  objects again the same handles, so the states after them are the same.
+  Before, the ordinal was the process's next, and the handles after the
+  second load of a state were not those after the first. A guest built
+  before the mark gets the process's next ordinal, as before. The context id
+  still differs after every load; a core keeps the variable it holds it in
+  out of its states (`ECL_INVISIBLE`) if it wants two loads of a state to
+  leave the same bytes. The test loads one state three times and expects
+  the same handle each time; `MARK` and `MARK_REUSED` are its broken builds
+  (the mark not read; the new context given the mark's own number, which
+  makes a handle from the state name the new instance).
 
 ## Where the time goes
 

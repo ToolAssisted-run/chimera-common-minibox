@@ -222,6 +222,14 @@ static uint32_t s_free_count, s_free_room;
 static uint32_t s_slots_peak;       /* the most slots held at once, for the tests */
 static uint32_t s_ordinal = 1;      /* which context of this process */
 static uint64_t s_context_id;       /* what a guest is told: differs in every process too */
+/* Where the guest keeps the highest ordinal it was given (VKB_OP_CONTEXT_MARK),
+ * in its own memory; NULL for a guest that keeps none. */
+static struct vkb_context_mark *s_mark;
+
+static struct vkb_context_mark *vkb_mark(void)
+{
+	return s_mark && s_mark->magic == VKB_CONTEXT_MARK_MAGIC ? s_mark : NULL;
+}
 
 static uint32_t vkb_slot(uint64_t id) { return (uint32_t)id & VKB_SLOT_MASK; }
 
@@ -261,6 +269,10 @@ static uint64_t vkb_register(int kind, uint64_t host, uint32_t parent)
 		e->next_sibling = s_entries[parent].first_child;
 		s_entries[parent].first_child = slot;
 	}
+	/* the guest is about to hold a handle of this context */
+	struct vkb_context_mark *m = vkb_mark();
+	if (m && m->high < s_ordinal)
+		m->high = s_ordinal;
 	return ((uint64_t)s_ordinal << 32) | ((uint64_t)gen << VKB_SLOT_BITS) | slot;
 }
 
@@ -1446,10 +1458,30 @@ static void mint_context_id(void)
 	s_context_id = x ? x : 1;
 }
 
+/* The new context's number. For a guest that keeps a mark, one past the
+ * restored machine's: every handle in the loaded memory carries that number
+ * or a lower one, so each names nothing, and two loads of the same state
+ * number the new context alike, so a core that makes its objects again gets
+ * the same handles after each (2026-12-11; before, the number came from how
+ * many contexts this process had made, the handles differed, and so did the
+ * states after them). A guest that keeps none gets this process's next
+ * number, as before. */
 void chimera_vk_host_state_loaded(void)
 {
 	destroy_context();
-	s_ordinal++;
+	struct vkb_context_mark *m = vkb_mark();
+#if defined(VKB_TEST_BREAK_MARK)          /* a test build: the mark is not read */
+	m = NULL;
+#endif
+	if (m) {
+#ifdef VKB_TEST_BREAK_MARK_REUSED       /* a test build: the restored machine's own number again */
+		s_ordinal = m->high ? m->high : 1;
+#else
+		s_ordinal = m->high + 1;
+#endif
+	} else {
+		s_ordinal++;
+	}
 	mint_context_id();
 }
 
@@ -1509,6 +1541,7 @@ void chimera_vk_host_shutdown(void)
 	if (s_stats > 0)
 		stat_print();
 	destroy_context();
+	s_mark = NULL;          /* the guest's memory goes with its session */
 	free(s_entries);
 	s_entries = NULL;
 	s_entry_room = 0;
@@ -1721,6 +1754,10 @@ static uintptr_t dispatch_one(uintptr_t op, uintptr_t a, uintptr_t b, uintptr_t 
 		return a ? (uintptr_t)map_attach((struct vkb_map_attach_args *)a) : 0;
 	case VKB_OP_HAS_COMMAND:
 		return a ? (uintptr_t)has_command((struct vkb_has_command_args *)a) : 0;
+	case VKB_OP_CONTEXT_MARK:
+		/* where the guest keeps its mark; see s_mark */
+		s_mark = a && b >= sizeof(struct vkb_context_mark) ? (struct vkb_context_mark *)a : NULL;
+		return s_mark ? 1 : 0;
 	default:
 		break;
 	}

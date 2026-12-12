@@ -9,6 +9,11 @@
 
 static chimera_vk_bridge_fn s_bridge;
 
+/* The highest context ordinal of any handle this guest was given
+ * (VKB_OP_CONTEXT_MARK), raised by the host: guest memory, so every state
+ * holds it, and after a load the host numbers the new context past it. */
+static struct vkb_context_mark s_context_mark = { VKB_CONTEXT_MARK_MAGIC, 0 };
+
 uint64_t chimera_vk_call(uint32_t op, void *args)
 {
 	return s_bridge ? s_bridge(op, (uint64_t)(uintptr_t)args, 0, 0, 0, 0) : 0;
@@ -22,6 +27,9 @@ bool chimera_vk_install(chimera_vk_bridge_fn bridge)
 	if (bridge(VKB_OP_LIST_LENGTH, 0, 0, 0, 0, 0) < VKB_LIST_LENGTH)
 		return false;
 	s_bridge = bridge;
+	/* where the mark is; a host older than the question refuses it, and
+	 * nothing changes */
+	bridge(VKB_OP_CONTEXT_MARK, (uint64_t)(uintptr_t)&s_context_mark, sizeof s_context_mark, 0, 0, 0);
 	return true;
 }
 
