@@ -99,6 +99,16 @@ it, once, and nothing else changes.
 
 A core picks this up when it is built again against this generator.
 
+The table keeps one more mark that is not a name (2026-12-12): the highest
+generation of the fence names the guest was handed. The host names a fence
+`generation << 32 | slot + 1`, and it used to start the generations from a
+number taken from the process and to keep counting them across loads, so two
+runs of one movie stored different fence names, and so different states.
+Now the generated `glFenceSync` wrapper raises the mark
+(`CHIMERA_GL_NAME_SYNC`), and the host counts generations from 0 in a new
+session and from the restored mark after a load. A name in a restored state
+is never a live fence, because every new fence gets a higher generation.
+
 ## The compatibility profile (user-decided, 2026-12-08)
 
 The bridge's context is the core profile, 3.3 or later, unless a core asks

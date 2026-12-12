@@ -60,12 +60,29 @@ static void init_interop_area(void) {
 	if (g_interop_ready) return;
 	mb_host_page_init();
 	mb_range want = { MB_ORG, mb_interop_bin_len };
+#if defined(__x86_64__) && !defined(_WIN32)
+	if (MB_FAULT_RETURN + 16 > MB_ORG + want.size) want.size = MB_FAULT_RETURN + 16 - MB_ORG;
+#endif
 	mb_range got;
 	if (mb_pal_map_anon(host_page_expand(want), MB_PROT_RW, &got) != 0) {
 		fprintf(stderr, "miniBox: failed to map interop area at %llx\n", (unsigned long long)MB_ORG);
 		abort();
 	}
 	memcpy((void *)MB_ORG, mb_interop_bin, mb_interop_bin_len);
+#if defined(__x86_64__) && !defined(_WIN32)
+	/* jmp *0(%rip), then the address it reads: where the guest's fault
+	 * handler returns to (MB_FAULT_RETURN, guarded.S) */
+	if (mb_interop_bin_len > MB_FAULT_RETURN - MB_ORG) {
+		fprintf(stderr, "miniBox: the interop blob covers the fault handler's return at %llx\n", (unsigned long long)MB_FAULT_RETURN);
+		abort();
+	}
+	{
+		static const unsigned char jmp[6] = { 0xff, 0x25, 0x00, 0x00, 0x00, 0x00 };
+		const uintptr_t to = (uintptr_t)&mb_fault_tramp_guest_return;
+		memcpy((void *)MB_FAULT_RETURN, jmp, sizeof jmp);
+		memcpy((void *)(MB_FAULT_RETURN + sizeof jmp), &to, sizeof to);
+	}
+#endif
 	mb_pal_protect(host_page_expand(want), MB_PROT_RX);
 #ifdef MB_INTEROP_SLOT
 	/* the word the aarch64 blob finds the running context in (interop_aarch64.S) */

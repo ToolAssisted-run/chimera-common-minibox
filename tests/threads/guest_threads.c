@@ -236,6 +236,36 @@ ECL_EXPORT uint64_t RunGuestFault(void) {
 	return bad;
 }
 
+/* For RunFaultStack: zeroes 16 KiB of this thread's stack below the caller's
+ * frame, where the fault below builds the handler's frame, and says where. */
+static volatile uintptr_t g_dead_at;
+static void __attribute__((noinline)) zero_below(void) {
+	volatile uint8_t area[16384];
+	for (size_t i = 0; i < sizeof area; i++) area[i] = 0;
+	g_dead_at = (uintptr_t)area;
+}
+
+/* A fault handled by the guest's handler, below stack that was all zero:
+ * answers where that stack is (16 KiB from there), for the host to read what
+ * the handler's frame left in it. What is there must be the guest's: the
+ * trampoline that runs the handler is host code, and a host address or a host
+ * register it saved there is in every state taken of the guest, different in
+ * every process (2026-12-12). 0 when it could not be set up. */
+ECL_EXPORT uint64_t RunFaultStack(void) {
+	volatile uint8_t *page = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (page == MAP_FAILED) return 0;
+	page[0] = 1;
+	if (mprotect((void *)page, 4096, PROT_READ) != 0) return 0;
+	const uint32_t before = t_faults;
+	zero_below();
+	g_watched = (uintptr_t)page;
+	page[1] = 0x5a;   /* faults; the handler's frame goes on the zeroed stack */
+	g_watched = 0;
+	const int handled = page[1] == 0x5a && t_faults == before + 1;
+	munmap((void *)page, 4096);
+	return handled ? g_dead_at : 0;
+}
+
 /* Never returns: the handler dies inside itself (a fault nested in the
  * guest's handler that nothing handles), which is the machine's death. */
 ECL_EXPORT uint64_t RunGuestFaultDeath(void) {

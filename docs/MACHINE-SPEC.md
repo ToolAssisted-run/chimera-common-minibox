@@ -569,7 +569,10 @@ display lists and assembly shader programs joined the ten there were, for the
 compatibility profile's entry points appended to the bridge's list
 (source/gl/README.md, user-decided, 2026-12-08). The table says how many kinds
 it keeps (`kinds`); a guest built before keeps 10, and its states read as
-they did.
+they did. From 2026-12-12 a guest keeps 13 marks: the thirteenth
+(`CHIMERA_GL_NAME_SYNC`) is not a kind of name but the highest generation of
+a fence name it was handed (source/gl/README.md). A guest built before keeps
+12, and the host names its fences as it did.
 
 ## Guest fault forwarding (spec v2.1)
 
@@ -600,8 +603,24 @@ its frames there for the next fault to overwrite (2026-10-18). Since then the
 signal handler points the thread at a trampoline in the host (guarded.S) and
 returns; the trampoline saves the registers and the vector state (xsave),
 calls the handler and restores them. A guest thread's stack needs room for
-that frame (the vector state is 512 bytes to a few KiB, by processor); a fault
-on a stack without it is the guest's death.
+that frame (the registers, and 512 to 832 bytes of vector state by processor);
+a fault on a stack without it is the guest's death.
+
+That frame is guest memory, so it is in every state, and since 2026-12-12 it
+holds nothing of the host's on x86_64. The vector state saved is what a guest
+can have: x87, SSE and AVX (guests are built for x86-64-v3 at most). The
+AVX-512 registers and the other parts only host code uses are left out: host
+string functions leave host pointers in them, and two runs of a Xenia guest
+stored those, different in every process. And the handler's return address is
+not the trampoline's own, which is at a different place in every process, but
+a fixed address in the interop area (`MB_FAULT_RETURN`, `MB_ORG + 0xf00`),
+where a jump leads back into the trampoline. A test (`RunFaultStack` in
+tests/threads) fills the host's AVX-512 registers with a marker, has a fault
+handled, and finds neither the marker nor an address in a host library on the
+stack below. Not changed yet: on aarch64 the handler is still called with
+`blr`, so the return address it saves on the guest's stack is the host's, and
+on Windows the system's exception dispatch, whose frames are host code's,
+runs on the guest's stack.
 
 The fault can also be taken by host code: a system call whose answer the host
 writes into guest memory (clock_gettime's result, a Vulkan command's output)
