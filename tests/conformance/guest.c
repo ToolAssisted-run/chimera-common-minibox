@@ -164,6 +164,58 @@ ECL_EXPORT __attribute__((naked)) uint64_t CalleeSavedOnEntry(void) {
 #endif
 }
 
+/* The same for a 0-argument entry the host makes itself: co_clean, which the
+ * seal runs. It ORs the callee-saved registers it finds into
+ * g_seal_callee_saved and counts its runs; SealCalleeSaved answers both
+ * (2026-12-12). The run_guest flow --full-pool makes the seal run it with
+ * the thunk pool full, the way that skipped the clearing before. */
+__attribute__((used)) volatile uint64_t g_seal_callee_saved;
+__attribute__((used)) volatile uint64_t g_seal_runs;
+ECL_EXPORT __attribute__((naked)) void co_clean(void) {
+#if defined(__aarch64__)
+	__asm__ volatile(
+		"orr x9, x19, x20\n\t"
+		"orr x9, x9, x21\n\t"
+		"orr x9, x9, x22\n\t"
+		"orr x9, x9, x23\n\t"
+		"orr x9, x9, x24\n\t"
+		"orr x9, x9, x25\n\t"
+		"orr x9, x9, x26\n\t"
+		"orr x9, x9, x27\n\t"
+		"orr x9, x9, x28\n\t"
+		"orr x9, x9, x29\n\t"
+		"adrp x10, g_seal_callee_saved\n\t"
+		"add x10, x10, :lo12:g_seal_callee_saved\n\t"
+		"ldr x11, [x10]\n\t"
+		"orr x11, x11, x9\n\t"
+		"str x11, [x10]\n\t"
+		"adrp x10, g_seal_runs\n\t"
+		"add x10, x10, :lo12:g_seal_runs\n\t"
+		"ldr x11, [x10]\n\t"
+		"add x11, x11, #1\n\t"
+		"str x11, [x10]\n\t"
+		"ret");
+#elif defined(__x86_64__)
+	__asm__ volatile(
+		"movq %rbx, %rax\n\t"
+		"orq %rbp, %rax\n\t"
+		"orq %r12, %rax\n\t"
+		"orq %r13, %rax\n\t"
+		"orq %r14, %rax\n\t"
+		"orq %r15, %rax\n\t"
+		"orq %rax, g_seal_callee_saved(%rip)\n\t"
+		"incq g_seal_runs(%rip)\n\t"
+		"ret");
+#else
+#error "miniBox runs on x86-64 and aarch64 only"
+#endif
+}
+/* bits 0-31: the callee-saved registers ORed, folded; 32 and up: the runs */
+ECL_EXPORT uint64_t SealCalleeSaved(void) {
+	const uint64_t seen = g_seal_callee_saved;
+	return (uint64_t)(uint32_t)(seen | seen >> 32) | (g_seal_runs << 32);
+}
+
 /* A length that is not a whole number of pages is rounded up, as the kernel
  * does: mmap always did, and mprotect, munmap and madvise refused it
  * (2026-10-18). */

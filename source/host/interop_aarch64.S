@@ -7,7 +7,8 @@
  *
  *   0x080  guest_syscall      the guest calls it with blr: number in x8,
  *                             arguments in x0-x5 (the kernel's registers)
- *   0x100  call_guest_simple  host C: (entry, context)
+ *   0x100  call_guest_simple  host C: (entry, context); no host code
+ *                             calls it since 2026-12-12 (host.c)
  *   0x200  call_guest_impl    the entry thunks' way in: x9 = context,
  *                             x10 = the guest function, args in x0-x7
  *   0x300  extcall thunks     64 slots x 16 bytes, the guest calls them as

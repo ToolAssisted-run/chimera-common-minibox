@@ -61,14 +61,26 @@
 
 	.text
 	.globl MB_SYM(mb_guarded_call)
+	.globl MB_SYM(mb_guarded_call_c)
 	.globl MB_SYM(mb_guarded_escape)
 	.globl MB_SYM(mb_guarded_escape_now)
 	MB_HIDDEN(mb_guarded_call)
+	MB_HIDDEN(mb_guarded_call_c)
 	MB_HIDDEN(mb_guarded_escape)
 	MB_HIDDEN(mb_guarded_escape_now)
 	MB_TYPE_FUNCTION(MB_SYM(mb_guarded_call))
+	MB_TYPE_FUNCTION(MB_SYM(mb_guarded_call_c))
 	MB_TYPE_FUNCTION(MB_SYM(mb_guarded_escape))
 	MB_TYPE_FUNCTION(MB_SYM(mb_guarded_escape_now))
+
+/* From host C (minibox_internal.h): mb_guarded_call(entry, context) for a
+ * call with no thunk. The two go where a thunk puts them, and a branch, as a
+ * thunk's, keeps x30 the C caller's. */
+	.p2align 4
+MB_SYM(mb_guarded_call_c):
+	mov x9, x1
+	mov x10, x0
+	b MB_SYM(mb_guarded_call)
 
 /* Entered by a guest-entry thunk (a branch, not a call: x30 is still the
  * caller's return address) with x9 = the context and x10 = the guest
