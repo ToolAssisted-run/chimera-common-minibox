@@ -1059,11 +1059,20 @@ static uintptr_t MB_SYSV dispatch_inner(uintptr_t a1, uintptr_t a2, uintptr_t a3
 /* A 0-argument entry (_start, co_clean, ecl_seal) through the same guarded
  * call an export takes, so that a guest that dies in its start-up code or
  * its seal ends the machine and not the host (2026-10-18; mb_call_guest_simple
- * had no escape record, and such a death trapped). True when the guest is
+ * had no escape record, and such a death trapped). A full pool of thunks
+ * takes the same routine without one (2026-12-12). True when the guest is
  * still alive afterwards. */
 static bool call_guest_guarded(mb_host *h, uintptr_t entry) {
 	const uintptr_t thunk = mb_thunks_get(h->thunks, entry, &h->context);
-	if (thunk == 0) mb_call_guest_simple(entry, &h->context);   /* a full pool: as before */
+	if (thunk == 0) {
+		/* A full pool. The same guarded call a thunk makes (2026-12-12):
+		 * this used to go through the interop blob alone, which gives the
+		 * guest the host's callee-saved registers (rbx, rbp, r12-r15;
+		 * x19-x28) - pointers a guest prologue writes into its memory - and
+		 * no escape record for a guest that dies. */
+		mb_guest_ctx = &h->context;
+		mb_guarded_call_c(entry, &h->context);
+	}
 	/* Called as a plain function on both systems: the thunk takes no argument,
 	 * and mb_guarded_call keeps every register a win64 caller expects kept
 	 * (rdi, rsi and xmm6-15 too). Declared sysv on Windows, the call made

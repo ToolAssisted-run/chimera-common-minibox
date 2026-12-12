@@ -82,6 +82,71 @@ static intptr_t mem_read(uintptr_t ud, uint8_t *data, uintptr_t n) {
 
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "  FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+
+/* mbt_call_dirty(fn, arg, pattern): fn(arg), called with every callee-saved
+ * register the host's ABI has holding the pattern - rbx, rbp and r12-r15
+ * (and rdi and rsi on Windows), x19-x28 on aarch64 - and the caller's
+ * own put back afterwards. A guest must find none of it (2026-12-12): C code
+ * alone leaves whatever the compiler happened to keep there, which can be
+ * zero by luck. */
+typedef uint64_t (*mbt_dirty_fn)(void *);
+uint64_t mbt_call_dirty(mbt_dirty_fn fn, void *arg, uint64_t pattern);
+#if defined(__APPLE__)
+#define MBT_SYM "_mbt_call_dirty"
+#else
+#define MBT_SYM "mbt_call_dirty"
+#endif
+#if defined(__x86_64__) && defined(_WIN32)
+__asm__(".text\n\t.p2align 4\n\t.globl " MBT_SYM "\n\t.seh_proc " MBT_SYM "\n" MBT_SYM ":\n\t"
+	"pushq %rbx\n\t.seh_pushreg %rbx\n\tpushq %rbp\n\t.seh_pushreg %rbp\n\t"
+	"pushq %rdi\n\t.seh_pushreg %rdi\n\tpushq %rsi\n\t.seh_pushreg %rsi\n\t"
+	"pushq %r12\n\t.seh_pushreg %r12\n\tpushq %r13\n\t.seh_pushreg %r13\n\t"
+	"pushq %r14\n\t.seh_pushreg %r14\n\tpushq %r15\n\t.seh_pushreg %r15\n\t"
+	"subq $40, %rsp\n\t.seh_stackalloc 40\n\t.seh_endprologue\n\t"
+	"movq %rcx, %rax\n\tmovq %rdx, %rcx\n\t"
+	"movq %r8, %rbx\n\tmovq %r8, %rbp\n\tmovq %r8, %rdi\n\tmovq %r8, %rsi\n\t"
+	"movq %r8, %r12\n\tmovq %r8, %r13\n\tmovq %r8, %r14\n\tmovq %r8, %r15\n\t"
+	"callq *%rax\n\t"
+	"addq $40, %rsp\n\t"
+	"popq %r15\n\tpopq %r14\n\tpopq %r13\n\tpopq %r12\n\tpopq %rsi\n\tpopq %rdi\n\tpopq %rbp\n\tpopq %rbx\n\t"
+	"ret\n\t.seh_endproc\n");
+#elif defined(__x86_64__)
+__asm__(".text\n\t.p2align 4\n\t.globl " MBT_SYM "\n" MBT_SYM ":\n\t"
+	"pushq %rbx\n\tpushq %rbp\n\tpushq %r12\n\tpushq %r13\n\tpushq %r14\n\tpushq %r15\n\t"
+	"subq $8, %rsp\n\t"
+	"movq %rdi, %rax\n\tmovq %rsi, %rdi\n\t"
+	"movq %rdx, %rbx\n\tmovq %rdx, %rbp\n\tmovq %rdx, %r12\n\tmovq %rdx, %r13\n\tmovq %rdx, %r14\n\tmovq %rdx, %r15\n\t"
+	"callq *%rax\n\t"
+	"addq $8, %rsp\n\t"
+	"popq %r15\n\tpopq %r14\n\tpopq %r13\n\tpopq %r12\n\tpopq %rbp\n\tpopq %rbx\n\t"
+	"ret\n");
+#elif defined(__aarch64__)
+__asm__(".text\n\t.p2align 4\n\t.globl " MBT_SYM "\n" MBT_SYM ":\n\t"
+	"stp x29, x30, [sp, #-96]!\n\tmov x29, sp\n\t"
+	"stp x19, x20, [sp, #16]\n\tstp x21, x22, [sp, #32]\n\tstp x23, x24, [sp, #48]\n\t"
+	"stp x25, x26, [sp, #64]\n\tstp x27, x28, [sp, #80]\n\t"
+	"mov x19, x2\n\tmov x20, x2\n\tmov x21, x2\n\tmov x22, x2\n\tmov x23, x2\n\t"
+	"mov x24, x2\n\tmov x25, x2\n\tmov x26, x2\n\tmov x27, x2\n\tmov x28, x2\n\t"
+	"mov x9, x0\n\tmov x0, x1\n\tblr x9\n\t"
+	"ldp x19, x20, [sp, #16]\n\tldp x21, x22, [sp, #32]\n\tldp x23, x24, [sp, #48]\n\t"
+	"ldp x25, x26, [sp, #64]\n\tldp x27, x28, [sp, #80]\n\t"
+	"ldp x29, x30, [sp], #96\n\tret\n");
+#else
+#error "miniBox runs on x86-64 and aarch64 only"
+#endif
+#define MBT_PATTERN 0x4d4254686f737431ull   /* "MBThost1" */
+
+/* an export with no arguments, called with the pattern in the registers */
+static uint64_t mbt_call_export(void *thunk) {
+	typedef uint64_t (MB_GUEST_ABI *u64_fn)(void);
+	return ((u64_fn)thunk)();
+}
+/* wbx_seal, the same way: co_clean and ecl_seal are entered from it */
+static uint64_t mbt_seal(void *r_and_h) {
+	void **p = (void **)r_and_h;
+	wbx_seal((mb_host *)p[0], (mb_return *)p[1]);
+	return 0;
+}
 /* Stage markers on stderr, which is unbuffered: when the host aborts or the
  * process dies, buffered stdout is lost, and the last thing seen is whatever
  * the GUEST printed (its writes go through the host's stderr). That reads as
@@ -275,6 +340,37 @@ static int dies_starting_or_sealing(const char *starting, const char *sealing) {
 		CHECK(strstr(r.error_message, "died while sealing") != NULL && strstr(r.error_message, "crashed") != NULL);
 		wbx_destroy_host(h, &r);
 	}
+	if (fails == 0) printf("run_guest: all checks passed\n");
+	else printf("run_guest: %d checks FAILED\n", fails);
+	return fails ? 1 : 0;
+}
+
+/* The seal with the pool of thunks full (2026-12-12). A 0-argument entry
+ * the host makes itself (_start, co_clean, ecl_seal) gets a thunk like an
+ * export; when none is left it used to go through the interop blob alone,
+ * which hands the guest the host's callee-saved registers. Now it takes the
+ * same guarded call from C. The pool is filled with call-in thunks for
+ * addresses nothing calls, the seal runs co_clean, and co_clean must have
+ * found nothing of the host's. */
+static int full_pool_flow(const char *path) {
+	mb_host *h = make_host(path, 0x5eed);
+	typedef uint64_t (MB_GUEST_ABI *u64_fn)(void);
+	/* the thunk for the answer is made before the pool fills */
+	const u64_fn seal_seen = (u64_fn)proc(h, "SealCalleeSaved");
+	mb_return r;
+	int made = 0;
+	for (; made < 4096; made++) {
+		wbx_get_callin_addr(h, 0x10000u + 16u * (uintptr_t)made, &r);
+		if (r.error_message[0] || r.data == 0) break;
+	}
+	printf("run_guest: %d more thunks filled the pool\n", made);
+	CHECK(made > 0 && made < 4096);
+	seal_and_activate(h);
+	const uint64_t seal = seal_seen();
+	printf("run_guest: with the pool full, the seal's co_clean ran %llu time(s) and found %llx in the callee-saved registers\n",
+	       (unsigned long long)(seal >> 32), (unsigned long long)(uint32_t)seal);
+	CHECK(seal == 1ull << 32);
+	wbx_destroy_host(h, &r);
 	if (fails == 0) printf("run_guest: all checks passed\n");
 	else printf("run_guest: %d checks FAILED\n", fails);
 	return fails ? 1 : 0;
@@ -565,7 +661,8 @@ static void seal_and_activate(mb_host *h) {
 	mb_return r;
 	fprintf(stderr, "[stage] sealing\n"); fflush(stderr);
 	wbx_deactivate_host(h, &r);
-	wbx_seal(h, &r);
+	void *args[2] = { h, &r };
+	mbt_call_dirty(mbt_seal, args, MBT_PATTERN);
 	if (r.error_message[0]) { fprintf(stderr, "seal: %s\n", r.error_message); exit(1); }
 	wbx_activate_host(h, &r);
 }
@@ -1377,6 +1474,7 @@ int main(int argc, char **argv) {
 	if (argc > 2 && strcmp(argv[1], "--handler-recursion-child") == 0) return handler_recursion_child(argv[2]);
 #endif
 	if (argc > 2 && strcmp(argv[1], "--refused") == 0) return refused_flow(argv[2]);
+	if (argc > 2 && strcmp(argv[1], "--full-pool") == 0) return full_pool_flow(argv[2]);
 	if (argc > 2 && strcmp(argv[1], "--low-small") == 0) return low_flow(argv[2], false);
 	if (argc > 2 && strcmp(argv[1], "--keep") == 0) return keep_flow(argv[2]);
 	if (argc > 2 && strcmp(argv[1], "--low-over-page") == 0) return low_flow(argv[2], true);
@@ -1539,7 +1637,13 @@ int main(int argc, char **argv) {
 		CHECK(((int_fn)proc(h, "AnswersAreWritten"))() == 1);
 		CHECK(((int_fn)proc(h, "CancellableCallKeepsItsArguments"))() == 1);
 		typedef uint64_t (MB_GUEST_ABI *u64_fn)(void);
+		/* with the host's own in them, and with a pattern loaded into every
+		 * one of them first */
 		CHECK(((u64_fn)proc(h, "CalleeSavedOnEntry"))() == 0);
+		const uint64_t dirty = mbt_call_dirty(mbt_call_export, (void *)proc(h, "CalleeSavedOnEntry"), MBT_PATTERN);
+		printf("run_guest: callee-saved registers an export finds, the host's holding %llx: %llx\n",
+		       (unsigned long long)MBT_PATTERN, (unsigned long long)dirty);
+		CHECK(dirty == 0);
 		CHECK(((int_fn)proc(h, "UnalignedLengthsRoundUp"))() == 1);
 #if defined(__x86_64__)   /* aarch64 has no direction flag */
 		CHECK(((int_fn)proc(h, "ReturnsBackwards"))() == 1);
@@ -1573,6 +1677,14 @@ int main(int argc, char **argv) {
 	}
 	STAGE("Init returned");
 	seal_and_activate(h);
+	{
+		/* co_clean, which the seal ran through its own thunk */
+		typedef uint64_t (MB_GUEST_ABI *u64_fn)(void);
+		const uint64_t seal = ((u64_fn)proc(h, "SealCalleeSaved"))();
+		printf("run_guest: the seal's co_clean ran %llu time(s) and found %llx in the callee-saved registers\n",
+		       (unsigned long long)(seal >> 32), (unsigned long long)(uint32_t)seal);
+		CHECK(seal == 1ull << 32);
+	}
 
 	STAGE("stepping the guest");
 #ifndef _WIN32

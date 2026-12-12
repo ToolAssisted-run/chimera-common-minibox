@@ -34,7 +34,7 @@ Two fixed absolute regions exist regardless of the guest:
 |---|---|
 | `0x35f00000000` | interop area base (ORG): stack-switch trampolines |
 | `0x35f00000080` | `guest_syscall` - the syscall trampoline the guest calls |
-| `0x35f00000100` | `call_guest_simple` entry |
+| `0x35f00000100` | `call_guest_simple` entry (no host code calls it since 2026-12-12) |
 | `0x35f00000200` | `call_guest_impl` entry |
 | `0x35f00000300` | extcall thunk table (64 slots x 16 bytes) |
 | `0x36f00000000` | conventional guest ELF load base (the guest is linked here) |
@@ -113,7 +113,7 @@ vaddrs are used verbatim. Loading:
 8. mmap_fixed main_thread RWStack (no_replace true); mprotect its low 4 pages
    (0x4000) to None as a guard; mark it invisible. Same for alt_thread.
 9. Record the ELF's SHA-256 (whole file) for savestate binding.
-10. Activate; call the entry point (`_start`) with call_guest_simple; deactivate.
+10. Activate; call the entry point (`_start`) through a call-in thunk (section 9); deactivate.
 
 Both guest STACKS are invisible - savestates are only taken with the guest
 quiescent (between frames, main thread, empty stack of live data).
@@ -410,10 +410,17 @@ save/load require no writable files mounted and the identical readonly file set.
 
 ## 9. Host<->guest transitions (observable via stability of stored pointers)
 
-- Host->guest: call_guest_simple (0-arg entries: _start, co_clean, ecl_seal) or
-  a per-entry call-in thunk. The thunk swaps rsp to the guest stack, publishes
-  the Context at [gs:0x18], preserves/restores host TIB fields, supports two
-  levels of reentrancy (guest->host->guest) via the alt stack pair.
+- Host->guest: a per-entry call-in thunk, for an export and for the 0-arg
+  entries (_start, co_clean, ecl_seal) alike. It goes through
+  mb_guarded_call (guarded.S), which saves the host's callee-saved registers
+  and hands the guest zeros in them (rbx, rbp, r12-r15; x19-x28 on aarch64):
+  a guest prologue or a setjmp writes them into memory a state carries. When
+  the thunk pool is full a 0-arg entry takes the same routine from C
+  (mb_guarded_call_c); before 2026-12-12 it went through call_guest_simple
+  at 0x100 instead, which clears none of them. The blob's entry swaps rsp
+  to the guest stack, publishes the Context at [gs:0x18], preserves/restores
+  host TIB fields, supports two levels of reentrancy (guest->host->guest)
+  via the alt stack pair.
 - Guest->host callbacks: 64 fixed-address slot thunks at 0x35f00000300 +
   slot*16. A host callback registered in slot N is ALWAYS reachable by the guest
   at that fixed address, regardless of where the host library loaded - so a

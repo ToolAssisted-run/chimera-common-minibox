@@ -651,6 +651,10 @@ static inline void mb_fpu_set(const uint16_t *fcw, const uint32_t *mxcsr) {
  * points the interrupted context at mb_guarded_escape with rsp = esc_rsp. */
 void mb_guarded_call(void);
 void mb_guarded_escape(void);
+/* mb_guarded_call for host C, for a call that has no thunk (host.c,
+ * call_guest_guarded): the guest function and its context as a thunk would
+ * pass them. The caller sets mb_guest_ctx first, as a thunk does. */
+uintptr_t mb_guarded_call_c(uintptr_t entry, mb_context *c);
 MB_SYSV __attribute__((noreturn)) void mb_guarded_escape_now(mb_context *c);
 
 /* host.c: the guest cannot go on. Says so in the diagnostic log, keeps the
@@ -855,7 +859,6 @@ MB_HIDDEN void mb_fault_tramp_guest_resume(void), mb_fault_tramp_host_resume(voi
 #error "miniBox runs on x86-64 and aarch64 only"
 #endif
 #endif
-uintptr_t mb_call_guest_simple(uintptr_t entry, mb_context *c);
 uintptr_t mb_get_callback_ptr(uintptr_t slot); /* fixed extcall thunk address */
 
 /* thunk manager: RWX stubs wrapping guest entries with the stack-switch call-in */

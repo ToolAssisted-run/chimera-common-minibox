@@ -112,6 +112,14 @@ test('conformance-guest', run_guest,
   timeout: 120,
 )
 
+# the seal with the pool of thunks full: co_clean still finds none of the
+# host's callee-saved registers (2026-12-12)
+test('conformance-full-pool', run_guest,
+  args: ['--full-pool', guest_wbx],
+  suite: 'system',
+  timeout: 60,
+)
+
 # a guest that never comes back, stopped from another thread (2026-10-19)
 test('conformance-stop', run_guest,
   args: ['--stop', guest_wbx],
