@@ -144,7 +144,8 @@ static void vkt_run(vkt_lookup get, struct vkt_result *out, int through_bridge)
 	static const char *const templ_name = VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_EXTENSION_NAME;
 	static const char *const eds2_name = VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME;
 	static const char *const line_name = VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME;
-	int has_props2 = 0, has_push = 0, has_sync2 = 0, has_templ = 0, has_eds2 = 0, has_line = 0;
+	static const char *const budget_name = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+	int has_props2 = 0, has_push = 0, has_sync2 = 0, has_templ = 0, has_eds2 = 0, has_line = 0, has_budget = 0;
 	const char *dev_ext[7];
 	uint32_t dev_ext_count = 0;
 	count_ext = 512;
@@ -219,6 +220,7 @@ static void vkt_run(vkt_lookup get, struct vkt_result *out, int through_bridge)
 		has_sync2 |= strcmp(ext[i].extensionName, sync2_name) == 0;
 		has_eds2 |= strcmp(ext[i].extensionName, eds2_name) == 0;
 		has_line |= strcmp(ext[i].extensionName, line_name) == 0;
+		has_budget |= strcmp(ext[i].extensionName, budget_name) == 0;
 	}
 	for (uint32_t i = 0; i < count_ext; i++)
 		has_templ |= strcmp(ext[i].extensionName, templ_name) == 0;
@@ -268,6 +270,57 @@ static void vkt_run(vkt_lookup get, struct vkt_result *out, int through_bridge)
 	VkQueue queue = VK_NULL_HANDLE;
 	VKT(vkGetDeviceQueue)(dev, qf, 0, &queue);
 	VKT_NEED(9, queue != VK_NULL_HANDLE);
+
+	/* What the driver fills in, in the guest's memory, holds nothing of the
+	 * host's (2026-12-12): the padding of a structure the driver wrote is
+	 * zero, whatever the driver left there (lavapipe left host addresses),
+	 * and the memory budget is the guest's own, not a reading of the
+	 * machine's free memory. Only through the bridge: a driver asked directly
+	 * owes neither. */
+	if (through_bridge) {
+		VkPhysicalDeviceProperties props;
+		memset(&props, 0xa5, sizeof props);
+		VKT(vkGetPhysicalDeviceProperties)(pd, &props);
+		const uint8_t *b = (const uint8_t *)&props;
+		const size_t limits = offsetof(VkPhysicalDeviceProperties, limits);
+		const size_t hole = limits + offsetof(VkPhysicalDeviceLimits, viewportSubPixelBits) + sizeof(uint32_t);
+		const size_t hole_end = limits + offsetof(VkPhysicalDeviceLimits, minMemoryMapAlignment);
+		const size_t tail = offsetof(VkPhysicalDeviceProperties, sparseProperties) + sizeof props.sparseProperties;
+		uint8_t dirty = 0;
+		for (size_t i = hole; i < hole_end; i++)
+			dirty |= b[i];
+		for (size_t i = tail; i < sizeof props; i++)
+			dirty |= b[i];
+		VKT_NEED(150, dirty == 0);
+	}
+	if (through_bridge && has_props2 && has_budget) {
+		PFN_vkGetPhysicalDeviceMemoryProperties2KHR mem2 = (PFN_vkGetPhysicalDeviceMemoryProperties2KHR)
+			VKT(vkGetInstanceProcAddr)(instance, "vkGetPhysicalDeviceMemoryProperties2KHR");
+		VKT_NEED(151, mem2);
+		VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = {
+			.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT };
+		VkPhysicalDeviceMemoryProperties2 m2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+		                                         .pNext = &budget };
+		/* nothing allocated yet: no usage, and the whole of each heap */
+		mem2(pd, &m2);
+		for (uint32_t h = 0; h < VK_MAX_MEMORY_HEAPS; h++) {
+			const VkDeviceSize size = h < m2.memoryProperties.memoryHeapCount ? m2.memoryProperties.memoryHeaps[h].size : 0;
+			VKT_NEED(152, budget.heapBudget[h] == size && budget.heapUsage[h] == 0);
+		}
+		/* a mebibyte allocated is a mebibyte used, and freed is none */
+		const int type = vkt_memory_type(&mem, ~0u, 0);
+		VKT_NEED(153, type >= 0);
+		const uint32_t heap = m2.memoryProperties.memoryTypes[type].heapIndex;
+		VkMemoryAllocateInfo one = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = 1u << 20,
+		                             .memoryTypeIndex = (uint32_t)type };
+		VkDeviceMemory used = VK_NULL_HANDLE;
+		VKT_STEP(154, VKT(vkAllocateMemory)(dev, &one, NULL, &used));
+		mem2(pd, &m2);
+		VKT_NEED(155, budget.heapUsage[heap] == (1u << 20));
+		VKT(vkFreeMemory)(dev, used, NULL);
+		mem2(pd, &m2);
+		VKT_NEED(156, budget.heapUsage[heap] == 0);
+	}
 
 	/* ---- an image a render pass clears ---- */
 	VkImageCreateInfo imci = { .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,

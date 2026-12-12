@@ -837,6 +837,14 @@ uintptr_t *mb_thread_block(void);
 #define MB_TIB_FAULT_DECLINED 8   /* the address the handler did not claim */
 /* what the trampoline saves the vector state with (tripguard.c) */
 MB_HIDDEN extern uint64_t mb_xsave_size, mb_xsave_mask;
+#if !defined(_WIN32)
+/* Where the guest's handler returns to from the guest's trampoline: a jump,
+ * at a fixed place in the interop area (context.c), to
+ * mb_fault_tramp_guest_return. The return address the handler leaves on the
+ * guest's stack is then the same in every process (guarded.S). */
+#define MB_FAULT_RETURN (MB_ORG + 0xf00ull)
+MB_HIDDEN void mb_fault_tramp_guest_return(void);
+#endif
 #elif defined(__aarch64__)
 /* where each trampoline's udf is: the SIGILL that puts the registers back */
 MB_HIDDEN void mb_fault_tramp_guest_resume(void), mb_fault_tramp_host_resume(void);

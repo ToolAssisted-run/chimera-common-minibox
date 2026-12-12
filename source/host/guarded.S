@@ -33,6 +33,7 @@
 #define mb_fs_swap _mb_fs_swap
 #define mb_xsave_size _mb_xsave_size
 #define mb_xsave_mask _mb_xsave_mask
+#define mb_fault_tramp_guest_return _mb_fault_tramp_guest_return
 #define mb_fault_tramp_guest _mb_fault_tramp_guest
 #define mb_fault_tramp_host _mb_fault_tramp_host
 #define mb_gs_to_guest _mb_gs_to_guest
@@ -57,6 +58,7 @@
 #define CTX_HOST_FCW      0x262
 
 #define CALL_GUEST_IMPL   0x35f00000200
+#define FAULT_RETURN      0x35f00000f00   /* MB_FAULT_RETURN, context.c */
 
 /* the escape record, at the stack pointer the blob is called with */
 #define FRAME_CTX           0
@@ -415,7 +417,21 @@ mb_gs_to_host:
  *
  * Two copies of one body: the guest's (a fault in guest code; runs with the
  * guest's %fs and counts as guest code to the fault handler) and the host's
- * (a fault in host code; calls the guest-entry thunk). */
+ * (a fault in host code; calls the guest-entry thunk).
+ *
+ * The guest's copy builds its frame on a guest stack, which is guest memory
+ * and so in every state, and it leaves there only what is the guest's
+ * (2026-12-12). It saves the whole vector state, as the host's copy does:
+ * guest code may use any of it (a JIT in the guest picks AVX-512 by CPUID),
+ * and the handler may change it or call host code that does. What host code
+ * leaves in the registers a guest does not use is cleared every time control
+ * passes from the host to the guest (interop_bin.c, context.c), so what is
+ * saved here is the guest's. And it does not call the handler, whose return
+ * address would be this code's, at a different place in every process: it
+ * pushes FAULT_RETURN, an address in the interop area that is the same in
+ * every process, and jumps; the handler returns there, and a jump there
+ * brings it back below (mb_fault_tramp_guest_return). The host's copy runs on
+ * the host's stack and calls the handler. */
 	.macro FAULT_TRAMP name, host=0
 	.globl \name
 #ifdef __ELF__
@@ -478,7 +494,20 @@ mb_gs_to_host:
 	callq mb_gs_to_host
 	.endif
 #endif
+	.if \host
 	callq *112(%rbx)
+	.else
+	movabsq $FAULT_RETURN, %rax
+	pushq %rax
+	jmpq *112(%rbx)
+	.globl mb_fault_tramp_guest_return
+#ifdef __ELF__
+	.hidden mb_fault_tramp_guest_return
+#else
+	.private_extern mb_fault_tramp_guest_return
+#endif
+mb_fault_tramp_guest_return:
+	.endif
 	testl %eax, %eax
 	jnz 3f
 #ifdef __APPLE__

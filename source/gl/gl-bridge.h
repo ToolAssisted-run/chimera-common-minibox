@@ -90,7 +90,14 @@ enum {
 	CHIMERA_GL_NAME_VERTEX_ARRAY, CHIMERA_GL_NAME_PIPELINE, CHIMERA_GL_NAME_TRANSFORM_FEEDBACK,
 	CHIMERA_GL_NAME_PROGRAM,
 	CHIMERA_GL_NAME_LIST, CHIMERA_GL_NAME_ASM_PROGRAM,
-	CHIMERA_GL_NAME_KINDS
+	CHIMERA_GL_NAME_KINDS,
+	/* Not a kind of name but the highest generation of a fence's name the
+	 * guest was handed (glFenceSync: the host names a fence generation << 32
+	 * | slot + 1). After a load the host gives new fences generations above
+	 * it, so two loads of one state name the fences that follow alike, in any
+	 * process (2026-12-12). A guest built before it keeps 12 marks. */
+	CHIMERA_GL_NAME_SYNC = CHIMERA_GL_NAME_KINDS,
+	CHIMERA_GL_NAME_MARKS_KEPT   /* how many marks a guest built now keeps */
 };
 
 #define CHIMERA_GL_NAME_MARKS_MAGIC 0x4B52414Du /* "MARK" */

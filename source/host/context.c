@@ -56,16 +56,126 @@ static mb_range host_page_expand(mb_range r) {
 	mb_range o; o.start = r.start & ~m; o.size = ((mb_range_end(r) + m) & ~m) - o.start; return o;
 }
 
+#if defined(__x86_64__)
+/* The wide vector registers, cleared where control passes from the host to
+ * the guest (2026-12-12).
+ *
+ * The blob's three ways into guest code (the guest-entry thunk, the return
+ * from a system call, the return from a call out to the host) clear the
+ * integer scratch registers and xmm0-15 (interop_bin.c), but not what lies
+ * above xmm0-15 (the upper halves of ymm and zmm0-15), the mask registers
+ * k0-k7 or zmm16-31. Host code - the C library's string functions - leaves
+ * host values there, and the guest's fault trampoline saves every register
+ * on a guest stack (guarded.S), which is in every state: two runs of Xenia
+ * stored different host pointers that way. Saving less is not the answer,
+ * because guest code may use those registers itself (a JIT in the guest picks
+ * AVX-512 by CPUID; Xenia's does), and the code a fault interrupted must get
+ * them all back. So at each of the three places a call to a short routine
+ * written here clears them: vzeroall where the OS turned AVX on (it zeroes
+ * ymm0-15 and zmm0-15 whole), and where it turned AVX-512 on also k0-k7
+ * (kxorw) and zmm16-31 (vpxord, which zeroes a register's upper bits too).
+ * All of these are scratch across a call in the guest's ABI, so no guest
+ * can count on them across one, and nothing crossing the boundary is a
+ * float. A machine without AVX runs the blob as it is. */
+#define MB_WIDE_CLEAR (MB_ORG + 0xc00ull)
+static int cpu_wide_registers(void) {   /* 0: none, 1: AVX, 2: AVX and AVX-512 */
+	uint32_t a, b, c, d, lo, hi;
+	__asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+	if (!(c & (1u << 27)) || !(c & (1u << 28))) return 0;   /* OSXSAVE, AVX */
+	__asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+	if ((lo & 6) != 6) return 0;                            /* SSE and AVX state */
+	__asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0), "c"(0));
+	if (a < 7) return 1;
+	__asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(7), "c"(0));
+	return (b & (1u << 16)) && (lo & 0xe0) == 0xe0 ? 2 : 1; /* AVX512F; opmask, ZMM_Hi256, Hi16_ZMM */
+}
+
+static void interop_clear_wide_registers(void) {
+	const int wide = cpu_wide_registers();
+#ifdef MB_TEST_BREAK_WIDE_CLEAR   /* a test build: the blob as it is */
+	return;
+#endif
+	if (wide == 0) return;
+	static const unsigned char avx[] = { 0xc5, 0xfc, 0x77 };   /* vzeroall */
+	static const unsigned char avx512[] = {
+		0xc5, 0xfc, 0x47, 0xc0, 0xc5, 0xf4, 0x47, 0xc9,   /* kxorw %k0,%k0,%k0; %k1 */
+		0xc5, 0xec, 0x47, 0xd2, 0xc5, 0xe4, 0x47, 0xdb,   /* %k2; %k3 */
+		0xc5, 0xdc, 0x47, 0xe4, 0xc5, 0xd4, 0x47, 0xed,   /* %k4; %k5 */
+		0xc5, 0xcc, 0x47, 0xf6, 0xc5, 0xc4, 0x47, 0xff,   /* %k6; %k7 */
+		0x62, 0xa1, 0x7d, 0x00, 0xef, 0xc0, 0x62, 0xa1, 0x75, 0x00, 0xef, 0xc9,   /* vpxord %xmm16..17 */
+		0x62, 0xa1, 0x6d, 0x00, 0xef, 0xd2, 0x62, 0xa1, 0x65, 0x00, 0xef, 0xdb,   /* 18..19 */
+		0x62, 0xa1, 0x5d, 0x00, 0xef, 0xe4, 0x62, 0xa1, 0x55, 0x00, 0xef, 0xed,   /* 20..21 */
+		0x62, 0xa1, 0x4d, 0x00, 0xef, 0xf6, 0x62, 0xa1, 0x45, 0x00, 0xef, 0xff,   /* 22..23 */
+		0x62, 0x01, 0x3d, 0x00, 0xef, 0xc0, 0x62, 0x01, 0x35, 0x00, 0xef, 0xc9,   /* 24..25 */
+		0x62, 0x01, 0x2d, 0x00, 0xef, 0xd2, 0x62, 0x01, 0x25, 0x00, 0xef, 0xdb,   /* 26..27 */
+		0x62, 0x01, 0x1d, 0x00, 0xef, 0xe4, 0x62, 0x01, 0x15, 0x00, 0xef, 0xed,   /* 28..29 */
+		0x62, 0x01, 0x0d, 0x00, 0xef, 0xf6, 0x62, 0x01, 0x05, 0x00, 0xef, 0xff,   /* 30..31 */
+	};
+	unsigned char *at = (unsigned char *)MB_WIDE_CLEAR;
+	memcpy(at, avx, sizeof avx);
+	at += sizeof avx;
+	if (wide == 2) {
+		memcpy(at, avx512, sizeof avx512);
+		at += sizeof avx512;
+	}
+	*at = 0xc3;   /* ret */
+	/* The three places: each begins with sixteen pxor (66 0f ef c0 is the
+	 * first), and the guest-entry one goes on with call *%r11 at +0x48.
+	 * Each now calls the routine first; the returns then return, the entry
+	 * jumps on to its call *%r11. The guest's stack has room: the guest made
+	 * a call to get here, or is about to be called. */
+	static const uint32_t sites[3] = { 0x150, 0x790, 0x1a0 };
+	for (int i = 0; i < 3; i++) {
+		unsigned char *p = (unsigned char *)(uintptr_t)(MB_ORG + sites[i]);
+		if (p[0] != 0x66 || p[1] != 0x0f || p[2] != 0xef || p[3] != 0xc0 || (i == 2 && (p[0x48] != 0x41 || p[0x49] != 0xff))) {
+			fprintf(stderr, "miniBox: the interop blob is not the one the vector clearing was written for\n");
+			abort();
+		}
+		const int32_t rel = (int32_t)((int64_t)MB_WIDE_CLEAR - (int64_t)(MB_ORG + sites[i] + 5));
+		p[0] = 0xe8;   /* call MB_WIDE_CLEAR */
+		memcpy(p + 1, &rel, sizeof rel);
+		if (i < 2) p[5] = 0xc3;   /* ret */
+		else { p[5] = 0xeb; p[6] = 0x48 - 7; }   /* jmp to the call *%r11 */
+	}
+}
+#endif
+
 static void init_interop_area(void) {
 	if (g_interop_ready) return;
 	mb_host_page_init();
 	mb_range want = { MB_ORG, mb_interop_bin_len };
+#if defined(__x86_64__)
+	/* room for what is written after the blob: the vector clearing at 0xc00,
+	 * the fault handler's return at 0xf00 */
+	if (want.size < 0x1000) want.size = 0x1000;
+#endif
 	mb_range got;
 	if (mb_pal_map_anon(host_page_expand(want), MB_PROT_RW, &got) != 0) {
 		fprintf(stderr, "miniBox: failed to map interop area at %llx\n", (unsigned long long)MB_ORG);
 		abort();
 	}
 	memcpy((void *)MB_ORG, mb_interop_bin, mb_interop_bin_len);
+#if defined(__x86_64__)
+	if (mb_interop_bin_len > MB_WIDE_CLEAR - MB_ORG) {
+		fprintf(stderr, "miniBox: the interop blob covers the vector clearing at %llx\n", (unsigned long long)MB_WIDE_CLEAR);
+		abort();
+	}
+	interop_clear_wide_registers();
+#endif
+#if defined(__x86_64__) && !defined(_WIN32)
+	/* jmp *0(%rip), then the address it reads: where the guest's fault
+	 * handler returns to (MB_FAULT_RETURN, guarded.S) */
+	if (mb_interop_bin_len > MB_FAULT_RETURN - MB_ORG) {
+		fprintf(stderr, "miniBox: the interop blob covers the fault handler's return at %llx\n", (unsigned long long)MB_FAULT_RETURN);
+		abort();
+	}
+	{
+		static const unsigned char jmp[6] = { 0xff, 0x25, 0x00, 0x00, 0x00, 0x00 };
+		const uintptr_t to = (uintptr_t)&mb_fault_tramp_guest_return;
+		memcpy((void *)MB_FAULT_RETURN, jmp, sizeof jmp);
+		memcpy((void *)(MB_FAULT_RETURN + sizeof jmp), &to, sizeof to);
+	}
+#endif
 	mb_pal_protect(host_page_expand(want), MB_PROT_RX);
 #ifdef MB_INTEROP_SLOT
 	/* the word the aarch64 blob finds the running context in (interop_aarch64.S) */
@@ -85,7 +195,7 @@ static void init_interop_area(void) {
 #endif
 	/* aarch64 does not keep its instruction cache coherent with stores: code
 	 * written as data has to be published before it is run (x86-64: nothing) */
-	__builtin___clear_cache((char *)MB_ORG, (char *)(MB_ORG + mb_interop_bin_len));
+	__builtin___clear_cache((char *)MB_ORG, (char *)(MB_ORG + want.size));
 #if defined(_WIN32) && defined(__x86_64__)
 	/* register the hand-written unwind info so host SEH can unwind across the
 	 * guest stack-switch (the table lives at RUNTIME_TABLE_ADDR in interop.bin;

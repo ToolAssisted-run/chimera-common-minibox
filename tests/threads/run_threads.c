@@ -10,6 +10,7 @@
 #else
 #include <signal.h>
 #include <pthread.h>
+#include <dlfcn.h>
 #include <time.h>
 #endif
 
@@ -141,6 +142,60 @@ int main(int argc, char **argv) {
 		const uint64_t fr = RunFaultRegisters();
 		printf("RunFaultRegisters -> %#llx (expect 0: the faulting code's registers and flags are back after the handler)\n", (unsigned long long)fr);
 		CHECK(fr == 0);
+#if defined(__x86_64__) && !defined(_WIN32)
+		{
+			/* What the handler's frame leaves on the guest's stack is in the
+			 * guest's states: it must hold nothing of the host's. A marker is
+			 * put in zmm24-31, registers only host code uses, and the
+			 * handler's return address must not be in the host's code
+			 * (nor any other word in its libraries).
+			 * Windows writes its own frames on the faulting stack
+			 * (MACHINE-SPEC, "Compared writes") and has no trampoline;
+			 * aarch64's trampoline is not covered yet. */
+			run_fn RunFaultStack = (run_fn)proc(h, "RunFaultStack");
+			const uint64_t marker = 0x4d42484f53544b31ull;   /* "MBHOSTK1" */
+			uint32_t a, b, c, d, lo = 0, hi = 0;
+			__asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+			const int osxsave = (c >> 27) & 1;
+			if (osxsave) __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+			__asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(7), "c"(0));
+			const int avx512 = osxsave && ((b >> 16) & 1) && (lo & 0xe6) == 0xe6;
+			uint64_t fill[8];
+			for (int i = 0; i < 8; i++) fill[i] = marker;
+			/* zmm24-31: the C library's string functions, which the system
+			 * calls before the fault may run, use the lower ones */
+			/* and zmm8-15 whole: the parts above the low 128 bits stay as
+			 * host code left them unless the crossing into the guest clears
+			 * them (interop_bin.c) */
+			if (avx512) __asm__ volatile(".irp n, 8,9,10,11,12,13,14,15,24,25,26,27,28,29,30,31\n\tvmovdqu64 (%0), %%zmm\\n\n\t.endr" : : "r"(fill) : "memory");
+			const uint64_t dead = RunFaultStack();
+			CHECK(dead != 0);
+			int markers = 0, host_code = 0;
+			for (uint64_t at = dead; dead && at < dead + 16384; at += 8) {
+				const uint64_t w = *(const volatile uint64_t *)(uintptr_t)at;
+				if (w == marker) markers++;
+				Dl_info info;
+				if (w > 0xffff && dladdr((const void *)(uintptr_t)w, &info) && info.dli_fname) {
+					if (host_code++ == 0) printf("  host address %#llx at %#llx (%s)\n", (unsigned long long)w, (unsigned long long)at, info.dli_fname);
+				}
+			}
+			printf("RunFaultStack -> %d addresses in the host's libraries, %d copies of a host register%s (expect 0 and 0: the handler's frame on the guest's stack is the guest's)\n",
+				host_code, markers, avx512 ? "" : " (no AVX-512 here: that part not tested)");
+			CHECK(host_code == 0);
+			CHECK(markers == 0);
+
+			/* AVX-512 state of guest code across a fault whose handler
+			 * changes it and calls host code (2026-12-12) */
+			run_fn RunFaultAvx512 = (run_fn)proc(h, "RunFaultAvx512");
+			const uint64_t fa = RunFaultAvx512();
+			if (fa == 1ull << 63)
+				printf("RunFaultAvx512 -> not tested (no AVX-512 here)\n");
+			else {
+				printf("RunFaultAvx512 -> %#llx (expect 0: k1 and zmm16 of the faulting code are back after the handler)\n", (unsigned long long)fa);
+				CHECK(fa == 0);
+			}
+		}
+#endif
 		/* A frontend's tool reads a page the guest made no-access, from a
 		 * thread outside the guest. Through the read view the bytes are there
 		 * and the guest's handler does not run: before it, such a read ran

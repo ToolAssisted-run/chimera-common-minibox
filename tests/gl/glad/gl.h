@@ -17,6 +17,7 @@ typedef float GLfloat;
 typedef unsigned char GLubyte;
 typedef ptrdiff_t GLintptr;
 typedef ptrdiff_t GLsizeiptr;
+typedef struct __GLsync *GLsync;
 #define GL_MAP_PERSISTENT_BIT 0x0040
 #define GL_MAP_COHERENT_BIT 0x0080
 #define GL_MAP_FLUSH_EXPLICIT_BIT 0x0010
@@ -29,6 +30,7 @@ typedef void (GLAD_API_PTR *PFNGLENDPROC)(void);
 typedef GLuint (GLAD_API_PTR *PFNGLGENLISTSPROC)(GLsizei range);
 typedef void (GLAD_API_PTR *PFNGLCALLLISTPROC)(GLuint list);
 typedef void (GLAD_API_PTR *PFNGLGENPROGRAMSARBPROC)(GLsizei n, GLuint * programs);
+typedef GLsync (GLAD_API_PTR *PFNGLFENCESYNCPROC)(GLenum condition, GLbitfield flags);
 GLAD_API_CALL PFNGLGETSTRINGPROC glad_glGetString;
 GLAD_API_CALL PFNGLGENTEXTURESPROC glad_glGenTextures;
 GLAD_API_CALL PFNGLBEGINPROC glad_glBegin;
@@ -37,4 +39,5 @@ GLAD_API_CALL PFNGLENDPROC glad_glEnd;
 GLAD_API_CALL PFNGLGENLISTSPROC glad_glGenLists;
 GLAD_API_CALL PFNGLCALLLISTPROC glad_glCallList;
 GLAD_API_CALL PFNGLGENPROGRAMSARBPROC glad_glGenProgramsARB;
+GLAD_API_CALL PFNGLFENCESYNCPROC glad_glFenceSync;
 #endif

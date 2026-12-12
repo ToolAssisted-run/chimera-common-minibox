@@ -183,6 +183,7 @@ struct memory_state {
 	VkDeviceSize map_offset, map_size;
 	void *shadow;               /* the guest's buffer for it, or NULL */
 	uint64_t born;              /* s_work when it was allocated */
+	uint32_t type;              /* its memory type, for the budget (memory_budget) */
 	uint8_t written;            /* the guest has flushed bytes into it */
 };
 
@@ -881,7 +882,34 @@ static uint64_t vkb_special_vkGetPhysicalDeviceMemoryProperties(uint64_t op, str
 		return vkb_refuse(op, 0);
 	vkb_fn.vkGetPhysicalDeviceMemoryProperties(phys, a->pMemoryProperties);
 	hide_coherence(a->pMemoryProperties);
+	vkb_clean_VkPhysicalDeviceMemoryProperties(a->pMemoryProperties);
 	return 0;
+}
+
+/* VK_EXT_memory_budget, answered from the guest's own memory (2026-12-12).
+ * What a driver says is a reading of the host: lavapipe's usage is how much of
+ * the machine's memory is in use, which changes from one moment to the next,
+ * and Xenia's allocator kept it in the guest's memory, so two runs of one
+ * movie stored different states. The guest is told what is true of it alone:
+ * its usage of a heap is the size of the memory it has allocated there and
+ * not freed, and its budget is the whole heap. */
+static void memory_budget(const VkPhysicalDeviceMemoryProperties *props, VkPhysicalDeviceMemoryBudgetPropertiesEXT *b)
+{
+#ifdef VKB_TEST_BREAK_BUDGET    /* a test build: the driver's answer stays */
+	return;
+#endif
+	for (uint32_t h = 0; h < VK_MAX_MEMORY_HEAPS; h++) {
+		b->heapBudget[h] = h < props->memoryHeapCount ? props->memoryHeaps[h].size : 0;
+		b->heapUsage[h] = 0;
+	}
+	for (uint32_t i = 1; i < s_entry_count; i++) {
+		const struct entry *e = &s_entries[i];
+		if (e->kind != VKB_K_DeviceMemory || !e->host || !e->memory || e->memory->type >= props->memoryTypeCount)
+			continue;
+		const uint32_t h = props->memoryTypes[e->memory->type].heapIndex;
+		if (h < VK_MAX_MEMORY_HEAPS)
+			b->heapUsage[h] += e->memory->size;
+	}
 }
 
 static uint64_t vkb_special_vkGetPhysicalDeviceMemoryProperties2(uint64_t op, struct vkb_vkGetPhysicalDeviceMemoryProperties2_args *a)
@@ -896,6 +924,12 @@ static uint64_t vkb_special_vkGetPhysicalDeviceMemoryProperties2(uint64_t op, st
 		return vkb_refuse(op, 0);
 	fn(phys, a->pMemoryProperties);
 	hide_coherence(&a->pMemoryProperties->memoryProperties);
+	vkb_clean_VkPhysicalDeviceMemoryProperties2(a->pMemoryProperties);
+	vkb_clean_chain(a->pMemoryProperties->pNext);
+	VkBaseOutStructure *s = (VkBaseOutStructure *)a->pMemoryProperties->pNext;
+	for (int n = 0; s && n < 64; n++, s = s->pNext)
+		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT)
+			memory_budget(&a->pMemoryProperties->memoryProperties, (VkPhysicalDeviceMemoryBudgetPropertiesEXT *)s);
 	return 0;
 }
 
@@ -918,6 +952,7 @@ static uint64_t vkb_special_vkAllocateMemory(uint64_t op, struct vkb_vkAllocateM
 		return (uint64_t)(int64_t)r;
 	}
 	state->size = info.allocationSize;
+	state->type = info.memoryTypeIndex;
 	state->born = s_work;
 	const uint64_t id = vkb_new(VKB_K_DeviceMemory, (uint64_t)memory);
 	struct entry *e = vkb_entry(id, VKB_K_DeviceMemory);

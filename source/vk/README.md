@@ -41,6 +41,17 @@ handle; then every structure in it that the registry knows is copied and
 relinked, and one it does not know is left out, as a driver that did not know
 it would.
 
+A structure the driver fills in where it lies is the guest's memory, and a
+driver may fill one by copying a whole structure of its own over it, padding
+and all; the padding then holds whatever was on the host's stack or in its
+heap, host addresses that differ in every process. Lavapipe's
+`vkGetPhysicalDeviceProperties` left 12 such bytes in Xenia's memory, and two
+runs of one movie stored different states (2026-12-12). So after the call the
+host writes every structure a command hands the driver to fill in, and every
+structure chained to it that the registry knows, again, member by member
+over zeros (`vkb_clean_*`, generated): the values stay and the padding is
+zero. An array a filled-in structure only points to is not cleaned.
+
 Two things the registry cannot say are said by hand in the generator, and a
 member that needs either and has neither stops it:
 
@@ -117,6 +128,15 @@ or a group of devices, and every extension nobody has asked for.
   buffer is left as it is. A renderer that makes and maps its buffers before
   it draws maps a hundred megabytes of that after every load: for xemu's
   176 MiB the copy was 184 ms a load on a GeForce GTX 1060.
+- **The memory budget is the guest's own** (2026-12-12). What a driver says
+  for `VK_EXT_memory_budget` is a reading of the machine: lavapipe's usage
+  is how much of the machine's memory is in use at that moment, and Xenia's
+  allocator kept it in the guest's memory, so two runs of one movie stored
+  different states. The bridge answers instead that the guest's usage of a
+  heap is the memory it has allocated there and not freed, and its budget
+  is the whole heap. The test checks both, before and after an allocation;
+  `BUDGET` is its broken build; `PADDING` is that of the zeroed padding
+  (see "Generated from the registry").
 - **No callback**: allocation callbacks are replaced by none, and nothing that
   takes a function pointer is offered.
 - **A load is a new context** (`chimera_vk_host_state_loaded`): everything is

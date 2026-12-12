@@ -55,7 +55,14 @@
  * boundary is a float (spec section 9). Only the low 128 bits are cleared: a
  * guest built for the x86-64 baseline uses no wider register. run_guest checks
  * that xmm0-15 read zero at all three places (EntryXmm, SyscallXmm,
- * ExtcallXmm); with the bytes reverted all three fail. */
+ * ExtcallXmm); with the bytes reverted all three fail.
+ *
+ * The rest of the vector state is cleared there too, where the processor has
+ * it (2026-12-12): at start-up each of the three blocks is made to call a
+ * routine written at 0xc00 (context.c, interop_clear_wide_registers) that
+ * runs vzeroall, and with AVX-512 also clears k0-k7 and zmm16-31. Host code
+ * leaves host pointers there, and the guest's fault trampoline saves all of
+ * it on a guest stack (guarded.S). */
 const unsigned char mb_interop_bin[] = {
 	0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,
 	0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,

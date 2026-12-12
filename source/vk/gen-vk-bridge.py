@@ -395,6 +395,69 @@ def gen_translator(reg, name, out):
     out.append("}\n")
 
 
+# ---------------------------------------------------------------------------
+# What the driver writes where it lies.
+#
+# A structure the driver fills in is the guest's memory, and a driver may fill
+# one by copying a whole structure of its own over it, padding and all: the
+# padding then holds whatever was on the host's stack or in its heap there,
+# host addresses that differ in every process. Lavapipe's
+# vkGetPhysicalDeviceProperties left 12 such bytes in Xenia's memory, so two
+# runs of one movie stored different states (2026-12-12). So after the call
+# the host writes each structure again, member by member, over zeros: the
+# values stay and the padding is zero.
+
+def written_structs(reg, live):
+    """Every structure a command in the list hands the driver to fill in, what
+    those hold by value, and the structures that may be chained to them."""
+    top, todo, seen = set(), [], set()
+    for _, _, target in live:
+        if target in GUEST_ONLY:
+            continue
+        for p in reg.commands[target][1]:
+            t = reg.canon(p.type)
+            if t in reg.structs and t not in reg.unions and p.ptr == 1 and not p.const:
+                top.add(t)
+                todo.append(t)
+    chained = set()
+    while todo:
+        t = reg.canon(todo.pop())
+        if t in seen or t not in reg.structs or t in reg.unions:
+            continue
+        seen.add(t)
+        for f in reg.structs[t]:
+            if f.ptr == 0 and reg.is_struct(f.type):
+                todo.append(f.type)
+        for e in reg.extensions_of(t):
+            if e in reg.stype and e not in reg.absent_types:
+                chained.add(e)
+                todo.append(e)
+    return top, seen, chained
+
+
+def gen_cleaner(reg, name, out):
+    out.append("VKB_UNUSED static void vkb_clean_%s(%s *d)\n{" % (name, name))
+    out.append("#ifdef VKB_TEST_BREAK_PADDING    /* a test build: the driver's padding stays */")
+    out.append("\treturn;\n#endif")
+    out.append("\tconst %s t = *d;" % name)
+    out.append("\tmemset(d, 0, sizeof *d);")
+    for f in reg.structs[name]:
+        t = reg.canon(f.type)
+        nested = f.ptr == 0 and t in reg.structs and t not in reg.unions
+        if f.array and nested:
+            out.append("\tfor (size_t i = 0; i < sizeof d->%s / sizeof d->%s[0]; i++) {\n"
+                       "\t\t%s c = t.%s[i];\n\t\tvkb_clean_%s(&c);\n\t\td->%s[i] = c;\n\t}"
+                       % (f.name, f.name, t, f.name, t, f.name))
+        elif f.array:
+            out.append("\tmemcpy(d->%s, t.%s, sizeof d->%s);" % (f.name, f.name, f.name))
+        elif nested:
+            out.append("\t{\n\t\t%s c = t.%s;\n\t\tvkb_clean_%s(&c);\n\t\td->%s = c;\n\t}"
+                       % (t, f.name, t, f.name))
+        else:
+            out.append("\td->%s = t.%s;" % (f.name, f.name))
+    out.append("}\n")
+
+
 def translator_order(reg, wanted):
     """Structures in an order where each comes after what it holds."""
     order, state = [], {}
@@ -547,6 +610,18 @@ def gen_host_command(reg, name, op, out):
                            % (p.name, n, t, p.name, rule))
         else:
             args.append("a->%s" % p.name)
+            if t in reg.structs and t not in reg.unions and p.ptr == 1 and not p.const:
+                # filled in where it lies: written again over zeros (gen_cleaner)
+                n = len_expr(params, p)
+                if p.len and p.len.split(",")[0] in count_params:
+                    n = "(a->%s ? *a->%s : 0)" % (p.len, p.len)
+                if n is None:
+                    raise SystemExit("%s.%s: no length to clean it by" % (name, p.name))
+                post.append("\t\tfor (uint32_t i = 0; ok && a->%s && i < (uint32_t)(%s); i++) {\n"
+                            "\t\t\tvkb_clean_%s(&a->%s[i]);%s\n\t\t}"
+                            % (p.name, n, t, p.name,
+                               ("\n\t\t\tvkb_clean_chain(a->%s[i].pNext);" % p.name)
+                               if any(f.name == "pNext" for f in reg.structs[t]) else ""))
 
     out.append("\tcase VK_OP_%s: {" % name)
     out.append("\t\tstruct vkb_%s_args *a = (struct vkb_%s_args *)args;" % (name, name))
@@ -740,6 +815,24 @@ def main():
     for op, name, target in live:
         c.append('\tcase %d: return "%s";' % (op, name))
     c.append('\tdefault: return "";\n\t}\n}\n')
+    _, cleaned, chained = written_structs(reg, live)
+    for s in sorted(cleaned):
+        c.append("VKB_UNUSED static void vkb_clean_%s(%s *d);" % (s, s))
+    for s in sorted(cleaned):
+        gen_cleaner(reg, s, c)
+    c.append("/* Every structure that may be chained to one the driver fills in, written\n"
+             " * again over zeros (gen_cleaner); one this table has not keeps what the\n"
+             " * driver left. At most 64 links, against a chain that loops. */")
+    c.append("VKB_UNUSED static void vkb_clean_chain(void *p)\n{")
+    c.append("\tVkBaseOutStructure *s = (VkBaseOutStructure *)p;")
+    c.append("\tfor (int n = 0; s && n < 64; n++, s = s->pNext) {\n\t\tswitch ((int)s->sType) {")
+    seen_types = set()
+    for s in sorted(chained):
+        if reg.stype[s] in seen_types:
+            continue
+        seen_types.add(reg.stype[s])
+        c.append("\t\tcase %s: vkb_clean_%s((%s *)s); break;" % (reg.stype[s], s, s))
+    c.append("\t\tdefault: break;\n\t\t}\n\t}\n}\n")
     for s in order:
         c.append("VKB_UNUSED static void vkb_x_%s(%s *d);" % (s, s))
     c.append("")
@@ -779,8 +872,9 @@ def main():
     for fname, lines in (("vk-bridge-ops.h", h), ("vk-bridge-guest.c", g), ("vk-bridge-host.inc", c)):
         with open(os.path.join(out_dir, fname), "w", encoding="ascii") as f:
             f.write("\n".join(lines) + "\n")
-    sys.stderr.write("gen-vk-bridge: %d commands, %d structures translated, %d chained structures known\n"
-                     % (len(live), len(order), sum(1 for s in reg.extends if s in reg.stype and s in reg.declared)))
+    sys.stderr.write("gen-vk-bridge: %d commands, %d structures translated, %d chained structures known, %d cleaned\n"
+                     % (len(live), len(order), sum(1 for s in reg.extends if s in reg.stype and s in reg.declared),
+                        len(cleaned)))
     if dropped:
         sys.stderr.write("gen-vk-bridge: dropped from chains (cannot be translated): %s\n"
                          % ", ".join(sorted(dropped)))
