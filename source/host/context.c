@@ -21,7 +21,6 @@
 #include <windows.h>
 #endif
 
-#define CALL_GUEST_SIMPLE_ADDR (MB_ORG + 0x100)
 #define CALL_GUEST_IMPL_ADDR   (MB_ORG + 0x200)
 #define EXTCALL_THUNK_ADDR     (MB_ORG + 0x300)
 #define RUNTIME_TABLE_ADDR     (MB_ORG + 0x800)
@@ -318,8 +317,6 @@ void mb_context_init(mb_context *c, uintptr_t guest_rsp, uintptr_t guest_rsp_alt
 #endif
 }
 
-typedef uintptr_t (MB_SYSV *call_guest_simple_fn)(uintptr_t entry, mb_context *c);
-
 #ifdef MB_HAVE_FSBASE
 /* Whether %fs swapping is on, as a PLAIN GLOBAL. The syscall dispatcher has to
  * restore the host's %fs as its very first instruction - it is entered with the
@@ -377,66 +374,6 @@ bool mb_fsbase_ok(void) {
 #error "miniBox runs on x86-64 and aarch64 only"
 #endif
 #endif
-
-static uintptr_t call_guest_simple_fs(uintptr_t entry, mb_context *c);
-
-/* The guest's floating-point control words in, the host's back after: the
- * same as guarded.S does for an exported call (see mb_context). */
-uintptr_t mb_call_guest_simple(uintptr_t entry, mb_context *c) {
-	const uint16_t prev_fcw = c->host_fcw;
-	const uint32_t prev_mxcsr = c->host_mxcsr;
-	mb_fpu_get(&c->host_fcw, &c->host_mxcsr);
-	mb_fpu_set(&c->guest_fcw, &c->guest_mxcsr);
-	const uintptr_t r = call_guest_simple_fs(entry, c);
-	mb_fpu_get(&c->guest_fcw, &c->guest_mxcsr);
-	mb_fpu_set(&c->host_fcw, &c->host_mxcsr);
-	c->host_fcw = prev_fcw;
-	c->host_mxcsr = prev_mxcsr;
-	return r;
-}
-
-static uintptr_t call_guest_simple_fs(uintptr_t entry, mb_context *c) {
-	/* The blob's address goes through an empty asm so the compiler cannot
-	 * see it as a constant: GCC's inliner, handed a constant that is not a
-	 * function, turns the call into "unreachable" and drops it - with -O3
-	 * the guest's _start was never called (2026-10-18). */
-	uintptr_t blob = CALL_GUEST_SIMPLE_ADDR;
-	__asm__("" : "+r"(blob));
-	call_guest_simple_fn f = (call_guest_simple_fn)blob;
-	/* the context the fault handlers judge a fault against is the one running
-	 * now - for every guest, as the entry thunks set it */
-	mb_guest_ctx = c;
-#if defined(__APPLE__) && defined(__x86_64__)
-	/* the guest runs on its own gs (minibox_internal.h): in for the call,
-	 * and the OS's back before any host code */
-	mb_gs_to_guest();
-	const uintptr_t gs_result = f(entry, c);
-	mb_gs_to_host();
-	return gs_result;
-#endif
-#ifdef MB_HAVE_FSBASE
-	/* Guest code may use %fs-direct TLS (Rust does); give it its own thread
-	 * pointer and put the host's %fs back afterwards. On the very first entry
-	 * (_start) thread_area is still 0 - musl sets it during that call - so
-	 * leave %fs alone until it exists; the guest uses %gs until then.
-	 * The host's base is parked (and put back) whenever the probe says the
-	 * instructions exist, even for a guest that never swaps: a repair may
-	 * have installed the guest's thread pointer meanwhile. */
-	if (mb_fs_swap) {
-		c->host_fs = mb_rdfsbase();
-		if (c->fs_swap) {
-			if (c->thread_area) mb_wrfsbase(c->thread_area);
-			uintptr_t r = f(entry, c);
-			mb_wrfsbase(c->host_fs);
-			return r;
-		}
-		uintptr_t r = f(entry, c);
-		mb_wrfsbase(c->host_fs);
-		return r;
-	}
-#endif
-	return f(entry, c);
-}
 
 uintptr_t mb_get_callback_ptr(uintptr_t slot) {
 	return EXTCALL_THUNK_ADDR + slot * 16;

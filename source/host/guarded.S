@@ -28,6 +28,7 @@
 #ifdef __APPLE__
 /* Mach-O: C symbols carry a leading underscore, and there is no .hidden/.type */
 #define mb_guarded_call _mb_guarded_call
+#define mb_guarded_call_c _mb_guarded_call_c
 #define mb_guarded_escape _mb_guarded_escape
 #define mb_guarded_escape_now _mb_guarded_escape_now
 #define mb_fs_swap _mb_fs_swap
@@ -80,10 +81,13 @@
 
 	.text
 	.globl mb_guarded_call
+	.globl mb_guarded_call_c
 	.globl mb_guarded_escape
 	.globl mb_guarded_escape_now
 #ifdef __ELF__
 	.hidden mb_guarded_call
+	.hidden mb_guarded_call_c
+	.type mb_guarded_call_c, @function
 	.hidden mb_guarded_escape
 	.hidden mb_guarded_escape_now
 	.type mb_guarded_call, @function
@@ -91,9 +95,25 @@
 	.type mb_guarded_escape_now, @function
 #elif defined(__APPLE__)
 	.private_extern mb_guarded_call
+	.private_extern mb_guarded_call_c
 	.private_extern mb_guarded_escape
 	.private_extern mb_guarded_escape_now
 #endif
+
+/* From host C (minibox_internal.h): mb_guarded_call(entry, context) for a
+ * call with no thunk. It puts them where a thunk does and goes on as one
+ * would, with a jump: the return address on the stack is the C caller's.
+ * Touches no stack, so it needs no unwind information on Windows. */
+	.p2align 4
+mb_guarded_call_c:
+#ifdef _WIN32
+	movq %rcx, %r11
+	movq %rdx, %r10
+#else
+	movq %rdi, %r11
+	movq %rsi, %r10
+#endif
+	jmp mb_guarded_call
 
 /* Entered by a guest-entry thunk with r10 = the context and r11 = the guest
  * function, the guest's arguments untouched in the sysv registers, and the
