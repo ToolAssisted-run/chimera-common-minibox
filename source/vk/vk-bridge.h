@@ -76,7 +76,28 @@ enum {
 	 * NULL for one the device does not have, or a renderer that probes for
 	 * an optional feature that way thinks it has it. A host older than this
 	 * op leaves `answered` 0, and the guest answers as it did before. */
-	VKB_OP_HAS_COMMAND = 5
+	VKB_OP_HAS_COMMAND = 5,
+
+	/* a = a struct vkb_context_mark in guest memory, b = its size: where the
+	 * guest keeps the highest context ordinal of any handle it was given.
+	 * The host raises it as it hands out handles. The table is the guest's
+	 * own memory, so every state carries it, and after a load the host
+	 * numbers the new context one past the restored machine's mark: every
+	 * handle that machine holds names nothing, and two loads of the same
+	 * state give the guest the same handles. Without it the new context's
+	 * number came from how many contexts this process had made, so the
+	 * handles a core made again after the second load of a state were not
+	 * the ones it made after the first, and the states after them differed
+	 * (2026-12-11). A host too old to know the op refuses it, once, and the
+	 * guest goes on as before. */
+	VKB_OP_CONTEXT_MARK = 6
+};
+
+#define VKB_CONTEXT_MARK_MAGIC 0x4B52414Du /* "MARK" */
+
+struct vkb_context_mark {
+	uint32_t magic;     /* VKB_CONTEXT_MARK_MAGIC */
+	uint32_t high;      /* the highest context ordinal of a handle handed to the guest */
 };
 
 struct vkb_has_command_args {

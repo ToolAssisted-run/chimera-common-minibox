@@ -33,6 +33,30 @@ static intptr_t file_read(uintptr_t ud, uint8_t *data, uintptr_t size)
 	return (intptr_t)fread(data, 1, size, ((freader *)ud)->f);
 }
 
+/* a savestate in memory */
+typedef struct { uint8_t *buf; size_t len, cap, pos; } membuf;
+static int32_t mem_write(uintptr_t ud, const uint8_t *data, uintptr_t n)
+{
+	membuf *m = (membuf *)ud;
+	if (m->len + n > m->cap) {
+		m->cap = (m->len + n) * 2 + 64;
+		m->buf = realloc(m->buf, m->cap);
+	}
+	memcpy(m->buf + m->len, data, n);
+	m->len += n;
+	return 0;
+}
+static intptr_t mem_read(uintptr_t ud, uint8_t *data, uintptr_t n)
+{
+	membuf *m = (membuf *)ud;
+	const uintptr_t avail = m->len - m->pos;
+	if (n > avail)
+		n = avail;
+	memcpy(data, m->buf + m->pos, n);
+	m->pos += n;
+	return (intptr_t)n;
+}
+
 static mb_host *g_host;
 
 static uintptr_t proc(const char *name)
@@ -134,6 +158,13 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	g_host = (mb_host *)r.data;
+	/* sealed, as a frontend seals a core after its Init: a state can be
+	 * taken only of a sealed guest (the loads at the end) */
+	wbx_seal(g_host, &r);
+	if (r.error_message[0]) {
+		fprintf(stderr, "seal: %s\n", r.error_message);
+		return 2;
+	}
 	wbx_activate_host(g_host, &r);
 	wbx_get_callback_addr(g_host, (mb_external_callback)chimera_vk_host_dispatch, 0, &r);
 	const uintptr_t bridge = r.data;
@@ -301,6 +332,47 @@ int main(int argc, char **argv)
 	EXPECT(value(3) == direct.image_hash && value(4) == pattern_hash && value(8) == direct.drawn_hash &&
 	       value(11) == direct.pushed_hash,
 	       "after a load the results differ");
+
+	/* ---- two loads of the same state give the same handles (2026-12-11) ----
+	 * The new context is numbered one past the restored machine's own mark,
+	 * not by how many contexts this process has made: a core that makes its
+	 * objects again after each load of a state gets the same handles each
+	 * time, so the states after them are the same. The first run from the
+	 * state makes and destroys an extra context, as a renderer that makes
+	 * its device again does; the handle the state holds still names nothing
+	 * after every load. */
+	EXPECT(make_instance() == VK_SUCCESS, "the guest could not make an instance to keep in the state");
+	const uint64_t held = kept();
+	membuf st = { 0 };
+	wbx_deactivate_host(g_host, &r);
+	wbx_save_state(g_host, mem_write, (uintptr_t)&st, &r);
+	EXPECT(!r.error_message[0], "the state was not saved: %s", r.error_message);
+	wbx_activate_host(g_host, &r);
+	uint64_t again[3] = { 0, 0, 0 };
+	for (int i = 0; i < 3; i++) {
+		st.pos = 0;
+		wbx_deactivate_host(g_host, &r);
+		wbx_load_state(g_host, mem_read, (uintptr_t)&st, &r);
+		EXPECT(!r.error_message[0], "the state did not load: %s", r.error_message);
+		wbx_activate_host(g_host, &r);
+		chimera_vk_host_state_loaded();
+		EXPECT(kept() == held, "the state did not bring back the instance it holds");
+		EXPECT(make_fresh() == VK_SUCCESS, "after load %d the guest could not make an instance", i + 1);
+		again[i] = fresh();
+		EXPECT(ask_kept() == VK_ERROR_DEVICE_LOST, "after load %d the state's own instance %llx answered (the new one is %llx)",
+		       i + 1, (unsigned long long)held, (unsigned long long)again[i]);
+		if (i == 0) {
+			destroy_fresh();
+			EXPECT(make_fresh() == VK_SUCCESS, "the guest could not make a second instance");
+		}
+		destroy_fresh();
+	}
+	fprintf(stderr, "bridged: the state holds instance %llx; after three loads of it a new one is %llx, %llx, %llx\n",
+		(unsigned long long)held, (unsigned long long)again[0], (unsigned long long)again[1], (unsigned long long)again[2]);
+	EXPECT(again[0] == again[1] && again[1] == again[2],
+	       "two loads of the same state gave the guest different handles: %llx, %llx, %llx",
+	       (unsigned long long)again[0], (unsigned long long)again[1], (unsigned long long)again[2]);
+	free(st.buf);
 
 	wbx_deactivate_host(g_host, &r);
 	chimera_vk_host_shutdown();
