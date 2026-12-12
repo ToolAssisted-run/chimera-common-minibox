@@ -33,8 +33,6 @@
 #define mb_fs_swap _mb_fs_swap
 #define mb_xsave_size _mb_xsave_size
 #define mb_xsave_mask _mb_xsave_mask
-#define mb_xsave_guest_size _mb_xsave_guest_size
-#define mb_xsave_guest_mask _mb_xsave_guest_mask
 #define mb_fault_tramp_guest_return _mb_fault_tramp_guest_return
 #define mb_fault_tramp_guest _mb_fault_tramp_guest
 #define mb_fault_tramp_host _mb_fault_tramp_host
@@ -423,17 +421,17 @@ mb_gs_to_host:
  *
  * The guest's copy builds its frame on a guest stack, which is guest memory
  * and so in every state, and it leaves there only what is the guest's
- * (2026-12-12). It saves the vector state a guest can have - x87, SSE and
- * AVX (mb_xsave_guest_mask; guests are built for x86-64-v3 at most) - and
- * not the AVX-512 registers and the rest, which only host code uses: the C
- * library's string functions leave copies of host pointers in them, and two
- * runs of a Xenia guest stored those in their states, different in every
- * process. And it does not call the handler, whose return address would be
- * this code's, at a different place in every process: it pushes
- * FAULT_RETURN, an address in the interop area that is the same in every
- * process, and jumps; the handler returns there, and a jump there brings it
- * back below (mb_fault_tramp_guest_return). The host's copy runs on the
- * host's stack and keeps everything. */
+ * (2026-12-12). It saves the whole vector state, as the host's copy does:
+ * guest code may use any of it (a JIT in the guest picks AVX-512 by CPUID),
+ * and the handler may change it or call host code that does. What host code
+ * leaves in the registers a guest does not use is cleared every time control
+ * passes from the host to the guest (interop_bin.c, context.c), so what is
+ * saved here is the guest's. And it does not call the handler, whose return
+ * address would be this code's, at a different place in every process: it
+ * pushes FAULT_RETURN, an address in the interop area that is the same in
+ * every process, and jumps; the handler returns there, and a jump there
+ * brings it back below (mb_fault_tramp_guest_return). The host's copy runs on
+ * the host's stack and calls the handler. */
 	.macro FAULT_TRAMP name, host=0
 	.globl \name
 #ifdef __ELF__
@@ -465,17 +463,9 @@ mb_gs_to_host:
 	movq %rsp, %rbx         /* the 14 words above; the handler at 112(%rbx) */
 	movq %rdi, %r12
 	movq %rsi, %r13
-	.if \host
 	subq mb_xsave_size(%rip), %rsp
-	.else
-	subq mb_xsave_guest_size(%rip), %rsp
-	.endif
 	andq $-64, %rsp
-	.if \host
 	movq mb_xsave_mask(%rip), %rax
-	.else
-	movq mb_xsave_guest_mask(%rip), %rax
-	.endif
 	testq %rax, %rax
 	jz 1f
 	movq %rax, %rdx
@@ -529,12 +519,7 @@ mb_fault_tramp_guest_return:
 #else
 	movq %r12, %gs:0x40     /* not the guest's: the retry is an unhandled fault */
 #endif
-3:
-	.if \host
-	movq mb_xsave_mask(%rip), %rax
-	.else
-	movq mb_xsave_guest_mask(%rip), %rax
-	.endif
+3:	movq mb_xsave_mask(%rip), %rax
 	testq %rax, %rax
 	jz 4f
 	movq %rax, %rdx

@@ -1054,18 +1054,9 @@ static void sigsafe_report_nested(uintptr_t inner_fault, uintptr_t inner_rip) {
 /* What the fault trampoline (guarded.S) saves the vector state with: xsave's
  * area for every feature the OS turned on, or fxsave's 512 bytes without it.
  * AMX's tile data is left out of the mask: Linux makes it trap on first use,
- * and code that never asked for it has none to keep. Set at initialize.
- *
- * The guest's copy of the trampoline, whose frame is on a guest stack and so
- * in the guest's states, saves only what a guest can have: x87, SSE and AVX
- * (guests are built for x86-64-v3 at most; RPCS3's recompiler emits AVX2).
- * The rest - the AVX-512 registers, PKRU - is the host's: the C library's
- * string functions use zmm16-31 and the mask registers, and saved there they
- * put host pointers in the guest's memory (2026-12-12). */
+ * and code that never asked for it has none to keep. Set at initialize. */
 MB_HIDDEN uint64_t mb_xsave_size = 512;
 MB_HIDDEN uint64_t mb_xsave_mask = 0;
-MB_HIDDEN uint64_t mb_xsave_guest_size = 512;
-MB_HIDDEN uint64_t mb_xsave_guest_mask = 0;
 #endif
 
 static void xsave_measure(void) {
@@ -1081,15 +1072,6 @@ static void xsave_measure(void) {
 	if (b < 576) return;
 	mb_xsave_size = b;   /* every feature in XCR0, AMX's included: enough */
 	mb_xsave_mask = (((uint64_t)hi << 32) | lo) & ~((1ull << 17) | (1ull << 18));
-	/* x87 and SSE, and AVX when the OS turned it on: the legacy area and the
-	 * header (576 bytes), and AVX's upper halves at its fixed place after
-	 * them (CPUID 0xd, sub-leaf 2: 256 bytes at 576) */
-	mb_xsave_guest_mask = mb_xsave_mask & 7;
-	mb_xsave_guest_size = 576;
-	if (mb_xsave_guest_mask & 4) {
-		__asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0xd), "c"(2));
-		mb_xsave_guest_size = (uint64_t)b + a;
-	}
 #else
 #error "miniBox runs on x86-64 and aarch64 only"
 #endif
@@ -1169,7 +1151,7 @@ static bool send_to_guest(ucontext_t *uc, uintptr_t addr, bool write, bool from_
 	 * guest may write: a fault on its own guard page (a stack that ran out)
 	 * is the guest's death, not a handler call on a stack with no room. */
 	if (!from_host_code) {
-		const uintptr_t frame = 18 * 8 + (uintptr_t)mb_xsave_guest_size + 64 + 8 + 256;
+		const uintptr_t frame = 18 * 8 + (uintptr_t)mb_xsave_size + 64 + 8 + 256;
 		for (uintptr_t a = (top - frame) & ~(uintptr_t)MB_PAGEMASK; a < top; a += MB_PAGESIZE)
 			if (!guest_writable(a)) return false;
 	}

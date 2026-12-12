@@ -603,24 +603,30 @@ its frames there for the next fault to overwrite (2026-10-18). Since then the
 signal handler points the thread at a trampoline in the host (guarded.S) and
 returns; the trampoline saves the registers and the vector state (xsave),
 calls the handler and restores them. A guest thread's stack needs room for
-that frame (the registers, and 512 to 832 bytes of vector state by processor);
-a fault on a stack without it is the guest's death.
+that frame (the vector state is 512 bytes to a few KiB, by processor); a fault
+on a stack without it is the guest's death.
 
 That frame is guest memory, so it is in every state, and since 2026-12-12 it
-holds nothing of the host's on x86_64. The vector state saved is what a guest
-can have: x87, SSE and AVX (guests are built for x86-64-v3 at most). The
-AVX-512 registers and the other parts only host code uses are left out: host
-string functions leave host pointers in them, and two runs of a Xenia guest
-stored those, different in every process. And the handler's return address is
-not the trampoline's own, which is at a different place in every process, but
-a fixed address in the interop area (`MB_FAULT_RETURN`, `MB_ORG + 0xf00`),
-where a jump leads back into the trampoline. A test (`RunFaultStack` in
-tests/threads) fills the host's AVX-512 registers with a marker, has a fault
-handled, and finds neither the marker nor an address in a host library on the
-stack below. Not changed yet: on aarch64 the handler is still called with
-`blr`, so the return address it saves on the guest's stack is the host's, and
-on Windows the system's exception dispatch, whose frames are host code's,
-runs on the guest's stack.
+holds nothing of the host's on x86_64. The trampoline saves the whole vector
+state, because guest code may use all of it (a JIT in the guest picks AVX-512
+by CPUID) and the code a fault interrupted gets all of it back. What host
+code leaves in the registers a guest does not otherwise touch - the upper
+halves of ymm and zmm0-15, zmm16-31 and the mask registers k0-k7, where host
+string functions leave host pointers - is cleared every time control passes
+from the host to the guest (the entry, the return from a system call, the
+return from a call out: vzeroall where the OS turned AVX on, and with AVX-512
+kxorw and vpxord too). All of them are scratch across a call in the guest's
+ABI. The handler's return address is not the trampoline's own, which is at a
+different place in every process, but a fixed address in the interop area
+(`MB_FAULT_RETURN`, `MB_ORG + 0xf00`), where a jump leads back into the
+trampoline. Two tests in tests/threads hold this: `RunFaultStack` fills the
+host's zmm8-15 and zmm24-31 with a marker, has a fault handled, and finds
+neither the marker nor an address in a host library on the stack below;
+`RunFaultAvx512` keeps values in k1 and zmm16 across a fault whose handler
+changes them and calls host code, and finds them back. Not changed yet: on
+aarch64 the handler is still called with `blr`, so the return address it
+saves on the guest's stack is the host's, and on Windows the system's
+exception dispatch, whose frames are host code's, runs on the guest's stack.
 
 The fault can also be taken by host code: a system call whose answer the host
 writes into guest memory (clock_gettime's result, a Vulkan command's output)

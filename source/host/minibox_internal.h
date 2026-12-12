@@ -835,10 +835,8 @@ uintptr_t *mb_thread_block(void);
 #define MB_TIB_FAULT_RDI      6
 #define MB_TIB_FAULT_RSI      7
 #define MB_TIB_FAULT_DECLINED 8   /* the address the handler did not claim */
-/* what the trampoline saves the vector state with (tripguard.c): all of it
- * in the host's copy, what a guest can have in the guest's */
+/* what the trampoline saves the vector state with (tripguard.c) */
 MB_HIDDEN extern uint64_t mb_xsave_size, mb_xsave_mask;
-MB_HIDDEN extern uint64_t mb_xsave_guest_size, mb_xsave_guest_mask;
 #if !defined(_WIN32)
 /* Where the guest's handler returns to from the guest's trampoline: a jump,
  * at a fixed place in the interop area (context.c), to

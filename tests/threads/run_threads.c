@@ -164,7 +164,10 @@ int main(int argc, char **argv) {
 			for (int i = 0; i < 8; i++) fill[i] = marker;
 			/* zmm24-31: the C library's string functions, which the system
 			 * calls before the fault may run, use the lower ones */
-			if (avx512) __asm__ volatile(".irp n, 24,25,26,27,28,29,30,31\n\tvmovdqu64 (%0), %%zmm\\n\n\t.endr" : : "r"(fill) : "memory");
+			/* and zmm8-15 whole: the parts above the low 128 bits stay as
+			 * host code left them unless the crossing into the guest clears
+			 * them (interop_bin.c) */
+			if (avx512) __asm__ volatile(".irp n, 8,9,10,11,12,13,14,15,24,25,26,27,28,29,30,31\n\tvmovdqu64 (%0), %%zmm\\n\n\t.endr" : : "r"(fill) : "memory");
 			const uint64_t dead = RunFaultStack();
 			CHECK(dead != 0);
 			int markers = 0, host_code = 0;
@@ -180,6 +183,17 @@ int main(int argc, char **argv) {
 				host_code, markers, avx512 ? "" : " (no AVX-512 here: that part not tested)");
 			CHECK(host_code == 0);
 			CHECK(markers == 0);
+
+			/* AVX-512 state of guest code across a fault whose handler
+			 * changes it and calls host code (2026-12-12) */
+			run_fn RunFaultAvx512 = (run_fn)proc(h, "RunFaultAvx512");
+			const uint64_t fa = RunFaultAvx512();
+			if (fa == 1ull << 63)
+				printf("RunFaultAvx512 -> not tested (no AVX-512 here)\n");
+			else {
+				printf("RunFaultAvx512 -> %#llx (expect 0: k1 and zmm16 of the faulting code are back after the handler)\n", (unsigned long long)fa);
+				CHECK(fa == 0);
+			}
 		}
 #endif
 		/* A frontend's tool reads a page the guest made no-access, from a
