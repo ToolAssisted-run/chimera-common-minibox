@@ -353,10 +353,13 @@ Implemented syscalls and their EXACT semantics:
   is EINVAL.
 - **clock_gettime(228)**: writes the clock's start, tv_sec=1495889068,
   tv_nsec=0 unless the host was told another (below), regardless of the clock
-  id; returns 0. (This start is part of the spec.) A host may be told another
-  start before the guest first runs (`wbx_set_clock_start`, 2026-10-24,
-  chimera#366): a whole second from 1970 to 2200-01-01, the same for every run
-  of a machine, so a movie still replays.
+  id; returns 0. (This start is part of the spec.) A host may be made with
+  another start (`wbx_create_host_with`, 2026-12-15), which the guest's
+  start-up code (`_start`, its static constructors) reads too, or be told
+  one after it is made and before it is sealed (`wbx_set_clock_start`,
+  2026-10-24, chimera#366), which that code has already run without: a
+  whole second from 1970 to 2200-01-01, the same for every run of a
+  machine, so a movie still replays.
 - **sysinfo(99)**: zero-fills the 112-byte struct, then totalram = 1 GiB and
   freeram = 512 MiB; returns 0. mem_unit is 1, at offset 104 - for a core
   built with guest kit revision 1 or later. A core with no revision gets the
