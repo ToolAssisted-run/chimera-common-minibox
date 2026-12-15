@@ -237,6 +237,11 @@ typedef struct mb_block {
 	bool load_touched;
 	bool swapped_in;
 	uint8_t said_protect_refused;   /* times refresh_range told the log (at most 8) */
+	/* The first run of pages the OS refused to make read-only while the
+	 * guest may write them (size 0: none). Such a page may stay writable, so
+	 * its next write is never seen; from then on the block gives no seal,
+	 * no epoch, no planned state, no delta and no state (mb_block_protect_refused). */
+	mb_range protect_refused;
 	bool active;
 	uint8_t hash[32];
 	mb_handle handle;
@@ -392,8 +397,8 @@ const uint8_t *mb_block_hash(const mb_block *b);  /* 32 bytes; valid once sealed
 bool mb_block_commit_on_fault(mb_block *b, uintptr_t addr, bool write, bool *oom);
 #ifdef _WIN32
 extern int mb_pal_commit_refusals;   /* tests: commits to refuse (pal_win.c) */
-extern int mb_pal_protect_refusals;  /* tests: protection changes to refuse (pal_linux.c) */
 #endif
+extern int mb_pal_protect_refusals;  /* tests: protection changes to refuse (each pal_*.c) */
 
 int mb_block_save_state(mb_block *b, mb_write_cb w, uintptr_t ud);
 int mb_block_load_state(mb_block *b, mb_read_cb r, uintptr_t ud);
@@ -450,6 +455,12 @@ int mb_block_delta_compose(mb_read_cb ra, uintptr_t uda, mb_read_cb rb, uintptr_
 void mb_block_epoch_clear(mb_block *b);
 /* how many pages the open epoch has touched (for budgeting and for tests) */
 size_t mb_block_epoch_page_count(const mb_block *b);
+/* The run of pages whose protection change the OS refused while the guest may
+ * write them, or size 0. Once it is set, the writes to those pages may go
+ * unseen, so mb_block_seal, mb_block_epoch_begin, mb_block_state_plan,
+ * mb_block_delta_save and mb_block_save_state fail, and the host ends the
+ * machine with the reason (MACHINE-SPEC, "A broken guest ends the machine"). */
+mb_range mb_block_protect_refused(const mb_block *b);
 
 /* ---- tripguard.c ---- */
 void mb_tripguard_register(mb_block *b);

@@ -366,6 +366,30 @@ uint64_t mb_host_activity(mb_host *h) { return mb_work(&h->context); }
 
 void mb_host_count_work_from(mb_host *h, const uint64_t *counter) { h->context.extra_work = counter; }
 
+/* The OS refused to make pages read-only that the guest may write, so their
+ * writes may go unseen and no state or delta of this machine can be trusted
+ * (memblock.c, protect_refused). The machine ends with the reason, as when
+ * the fault handler is refused (owner's rule of 2026-10-18, a broken core
+ * ends its machine; for holds, 2026-12-15). True when that is so, with the
+ * reason in errbuf too. */
+static bool end_if_protection_refused(mb_host *h, char *errbuf, size_t errlen) {
+	const mb_range r = mb_block_protect_refused(h->block);
+	if (r.size == 0) return false;
+	char why[sizeof h->death];
+	snprintf(why, sizeof why,
+	         "the system refused a memory protection change that tracking the core's writes needed"
+	         " (%zu pages at %p; on Linux, usually the limit on memory maps, vm.max_map_count)",
+	         (size_t)(r.size >> MB_PAGESHIFT), (void *)r.start);
+	if (errbuf != NULL && errlen != 0) snprintf(errbuf, errlen, "%s", why);
+	if (!h->context.dead) {
+		h->context.dead = 1;
+		snprintf(h->death, sizeof h->death, "%s", why);
+		mb_diag_banner("the guest died");
+		mb_diag("miniBox: %s\n", h->death);
+	}
+	return true;
+}
+
 bool mb_host_death(mb_host *h, char *out, size_t cap) {
 	const bool dead = h->context.dead != 0;
 	if (out != NULL && cap != 0) {
@@ -1482,7 +1506,11 @@ int mb_host_seal(mb_host *h, char *errbuf, size_t errlen) {
 		return -1;
 	}
 	mb_elf_seal(h->elf, h->block);
-	if (mb_block_seal(h->block) != 0) { snprintf(errbuf, errlen, "seal failed"); return -1; }
+	if (mb_block_seal(h->block) != 0) {
+		if (!end_if_protection_refused(h, errbuf, errlen)) snprintf(errbuf, errlen, "seal failed");
+		if (!was_active) mb_host_deactivate(h);
+		return -1;
+	}
 	if (!was_active) mb_host_deactivate(h);
 	h->sealed = true;
 	return 0;
@@ -1571,7 +1599,10 @@ int mb_host_save_state(mb_host *h, mb_write_cb w, uintptr_t ud, char *errbuf, si
 	if (w_all(w, ud, "FileSystem", 10) || w_all(w, ud, "FileSystemEnd", 13)) goto done;
 	if (w_all(w, ud, &h->program_break, sizeof(h->program_break))) goto done;
 	if (w_all(w, ud, "ElfLoader", 9) || w_all(w, ud, mb_elf_hash(h->elf), 32)) goto done;
-	if (mb_block_save_state(h->block, w, ud) != 0) goto done;
+	if (mb_block_save_state(h->block, w, ud) != 0) {
+		if (end_if_protection_refused(h, errbuf, errlen)) { if (!was_active) mb_host_deactivate(h); return -1; }
+		goto done;
+	}
 	if (mb_threads_save(h->threads, &h->context, w, ud) != 0) goto done;
 	if (files_save(h, w, ud)) goto done;
 	if (w_all(w, ud, SAVE_END, sizeof(SAVE_END)-1)) goto done;
@@ -1670,6 +1701,8 @@ size_t mb_host_state_plan(mb_host *h, uint8_t *dest, size_t size) {
 		const size_t block = data_at + mb_block_plan_count(h->block) * MB_PAGESIZE;
 		memcpy(dest + h->plan_head_len + block, h->plan_tail, h->plan_tail_len);
 		total = h->plan_head_len + block + h->plan_tail_len;
+	} else {
+		end_if_protection_refused(h, NULL, 0);
 	}
 	if (!was_active) mb_host_deactivate(h);
 	return total;
@@ -1780,7 +1813,10 @@ int mb_host_epoch_begin(mb_host *h, char *errbuf, size_t errlen) {
 	if (!h->sealed) { snprintf(errbuf, errlen, "Not sealed!"); return -1; }
 	bool was_active = h->active; mb_host_activate(h);
 	int rc = -1;
-	if (mb_block_epoch_begin(h->block) != 0) { snprintf(errbuf, errlen, "epoch begin failed"); goto done; }
+	if (mb_block_epoch_begin(h->block) != 0) {
+		if (!end_if_protection_refused(h, errbuf, errlen)) snprintf(errbuf, errlen, "epoch begin failed");
+		goto done;
+	}
 	h->epoch_brk = h->program_break;
 	free(h->epoch_threads); h->epoch_threads = NULL; h->epoch_threads_len = 0;
 	{
@@ -1809,7 +1845,11 @@ int mb_host_delta_save(mb_host *h, bool forward, mb_write_cb w, uintptr_t ud, ch
 	if (w_all(w, ud, DELTA_START, sizeof(DELTA_START)-1)) goto done;
 	if (w_all(w, ud, &brk, sizeof(brk))) goto done;
 	if (w_all(w, ud, mb_elf_hash(h->elf), 32)) goto done;
-	if (mb_block_delta_save(h->block, forward, w, ud) != 0) { snprintf(errbuf, errlen, "memory delta failed"); goto done; }
+	if (mb_block_delta_save(h->block, forward, w, ud) != 0) {
+		if (end_if_protection_refused(h, errbuf, errlen)) { if (!was_active) mb_host_deactivate(h); return -1; }
+		snprintf(errbuf, errlen, "memory delta failed");
+		goto done;
+	}
 	if (forward) {
 		if (mb_threads_save(h->threads, &h->context, w, ud) != 0) goto done;
 		if (files_save(h, w, ud)) goto done;

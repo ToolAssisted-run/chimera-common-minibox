@@ -695,6 +695,16 @@ can do to the process that hosts it.
   checked for the bytes it will actually write.
 - The OS refusing a protection change a tracked write needs (on Linux,
   vm.max_map_count) is the guest's death with that reason.
+- So is the OS refusing the other way (2026-12-15): making read-only again a
+  page the guest may write, so that its next write is seen - the seal's
+  baseline, a frame's epoch, a planned state. The page may have stayed
+  writable (and Linux may change part of a range and not the rest), so a
+  write to it could be missed by every state and delta after. The seal then
+  fails, which refuses the machine as it opens; an epoch, a planned state,
+  a delta or a state fails, and the machine is dead with the reason
+  (wbx_get_death). It stays so in that process: a loaded state does not
+  make the pages' protection known again, so the next of those calls ends
+  it once more.
 - A load that fails after it replaced memory poisons the machine (section 6).
 - A breakpoint instruction in guest code (int3 on x86-64, brk on aarch64) is
   the guest's death, "the core stopped at a breakpoint at <address>", with the

@@ -273,7 +273,12 @@ int mb_pal_map_anon(mb_range in, mb_prot prot, mb_range *out) {
 
 void mb_pal_unmap_anon(mb_range addr) { VirtualFree((void *)addr.start, 0, MEM_RELEASE); }
 
+/* Tests: how many protection changes to refuse, as pal_linux.c's counter does,
+ * the way an exhausted system refuses one. */
+int mb_pal_protect_refusals = 0;
+
 int mb_pal_protect(mb_range addr, mb_prot prot) {
+	if (mb_pal_protect_refusals > 0) { mb_pal_protect_refusals--; SetLastError(ERROR_NOT_ENOUGH_MEMORY); return -1; }
 	DWORD old;
 	return VirtualProtect((void *)addr.start, addr.size, prot_to_native(prot), &old) ? 0 : -1;
 }

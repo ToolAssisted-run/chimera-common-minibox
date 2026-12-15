@@ -898,6 +898,8 @@ static mb_prot os_prot(const mb_block *b, size_t first, mb_prot prot) {
 	return prot;
 }
 
+static void protect_refused(mb_block *b, mb_range r, size_t first, size_t end);
+
 /* The grouped refresh: every host page touching [pstart, pstart+pcount),
  * protected for its whole group and coalesced into runs. Linux only in
  * practice (Windows pages are 4 KiB), so a block here is never lazy. */
@@ -913,7 +915,8 @@ static void refresh_groups(mb_block *b, size_t pstart, size_t pcount) {
 		while (h < end && os_prot(b, h, group_native_prot(b, h)) == prot) h += n;
 		/* the block's last host page may run past its last machine page; the
 		 * OS mapped it whole, so protecting it whole is what it can do */
-		mb_pal_protect(group_range(b, g, h), prot);
+		const mb_range r = group_range(b, g, h);
+		if (mb_pal_protect(r, prot) != 0) protect_refused(b, r, g, h);
 		g = h;
 	}
 }
@@ -947,8 +950,8 @@ bool mb_block_wx_flip(mb_block *b, uintptr_t addr, bool exec, bool write) {
 
 /* ---- protection refresh (coalesced) ---- */
 
-/* A protection change the OS refused: recorded anyway - there is no stricter
- * answer to fall back on - but said, with the OS's reason. On Linux it is
+/* A protection change the OS refused, said with the OS's reason (what follows
+ * from it is protect_refused's, below). On Linux it is
  * vm.max_map_count, which page-level tracking splits a guest's mapping
  * against. Said up to eight times a block, not once: the first used to be a
  * harmless one at start-up (a Windows range with an uncommitted page in it,
@@ -965,6 +968,29 @@ static void say_protect_refused(mb_block *b, mb_range r) {
 		(size_t)(r.size >> MB_PAGESHIFT), (void *)r.start, why,
 		b->said_protect_refused == 8 ? " - not said again for this block" : "");
 }
+
+/* A protection change the OS refused, said (above), and kept when the run
+ * has a page the guest may write that was to be mapped read-only - held for an
+ * epoch, for a planned state, or for its baseline. The OS may have left such
+ * a page writable, and on Linux it may have changed part of the run and not
+ * the rest, so which pages are still writable is not known. Their next
+ * writes would then go unseen, and a state or a delta would miss them: the
+ * block refuses every seal, epoch, planned state, delta and state from here
+ * on, and the host ends the machine with the reason (owner's rule of
+ * 2026-10-18, a broken core ends its machine; applied to holds 2026-12-15).
+ * A refused change that makes pages writable is not kept here: the page
+ * stays read-only, the guest's write faults, and the fault handler ends the
+ * machine if it is refused again (tripguard.c, trip). */
+static void protect_refused(mb_block *b, mb_range r, size_t first, size_t end) {
+	say_protect_refused(b, r);
+	if (b->protect_refused.size != 0) return;
+	for (size_t k = first; k < end && k < b->npages; k++) {
+		const mb_page *p = &b->pages[k];
+		if (status_tracked(p->status) && !prot_writable(mb_page_native_prot(p))) { b->protect_refused = r; return; }
+	}
+}
+
+mb_range mb_block_protect_refused(const mb_block *b) { return b->protect_refused; }
 
 /* A protection change over a run of the guest's view. In a block of pieces
  * each piece is a view of its own, and Windows changes the protection of one
@@ -1000,7 +1026,7 @@ static void refresh_range(mb_block *b, size_t pstart, size_t pcount) {
 			for (size_t k = i; k < j; k++) {
 				if (!b->pages[k].uncommitted) {
 					mb_range one = { b->addr.start + (k << MB_PAGESHIFT), MB_PAGESIZE };
-					mb_pal_protect(one, prot);
+					if (mb_pal_protect(one, prot) != 0) protect_refused(b, one, k, k + 1);
 					note_prot(b, k, prot);
 				} else {
 					note_prot(b, k, MB_PROT_NONE);
@@ -1020,14 +1046,14 @@ static void refresh_range(mb_block *b, size_t pstart, size_t pcount) {
 				size_t e = k + 1;
 				while (e < j && !b->pages[e].uncommitted) e++;
 				mb_range sub = { b->addr.start + (k << MB_PAGESHIFT), (e - k) << MB_PAGESHIFT };
-				if (protect_run(b, sub, prot) != 0) say_protect_refused(b, sub);
+				if (protect_run(b, sub, prot) != 0) protect_refused(b, sub, k, e);
 				for (size_t m = k; m < e; m++) note_prot(b, m, prot);
 				k = e;
 			}
 			i = j;
 			continue;
 		}
-		if (protect_run(b, r, prot) != 0) say_protect_refused(b, r);
+		if (protect_run(b, r, prot) != 0) protect_refused(b, r, i, j);
 		for (size_t k = i; k < j; k++) note_prot(b, k, prot);
 		i = j;
 	}
@@ -1839,6 +1865,9 @@ static int seal_impl(mb_block *b) {
 		}
 	}
 	refresh_all(b);
+	/* a baseline whose pages may not all fault on their first write is no
+	 * baseline: the machine cannot open (protect_refused) */
+	if (b->protect_refused.size != 0) return -ENOMEM;
 	b->sealed = true;
 
 	mb_sha256 sh;
@@ -1950,6 +1979,7 @@ static int rd(mb_read_cb r, uintptr_t ud, void *data, uintptr_t n) {
 
 int mb_block_save_state(mb_block *b, mb_write_cb w, uintptr_t ud) {
 	if (!b->sealed) return -EINVAL;
+	if (b->protect_refused.size != 0) return -ENOMEM;   /* it may miss a write */
 	/* the one thing this writes; the stream below runs outside the lock (see
 	 * mb_block_track_lock: never across the caller's callback) */
 	mb_block_track_lock(b);
@@ -2118,6 +2148,10 @@ static size_t state_plan_impl(mb_block *b, uint8_t *dest, size_t capacity) {
 		else { refresh_range(b, run_start, run_last - run_start + 1); run_start = run_last = i; }
 	}
 	if (run_start != (size_t)-1) refresh_range(b, run_start, run_last - run_start + 1);
+	/* a hold the OS refused: a page may change before it is copied
+	 * (protect_refused). The plan is finished at once, which copies every
+	 * page and lifts the holds, and no state is given. */
+	if (b->protect_refused.size != 0) { plan_finish_impl(b); return 0; }
 	return at;
 }
 
@@ -2469,7 +2503,9 @@ static int epoch_begin_impl(mb_block *b) {
 		}
 	}
 	if (run_start != (size_t)-1) refresh_range(b, run_start, run_last - run_start + 1);
-	return 0;
+	/* a hold the OS refused, now or since the seal: this epoch may miss a
+	 * write (protect_refused) */
+	return b->protect_refused.size != 0 ? -ENOMEM : 0;
 }
 
 int mb_block_epoch_begin(mb_block *b) {
@@ -2483,6 +2519,7 @@ size_t mb_block_epoch_page_count(const mb_block *b) { return b->epoch_ndirty; }
 
 int mb_block_delta_save(mb_block *b, bool forward, mb_write_cb w, uintptr_t ud) {
 	if (!b->epoch_active) return -EINVAL;
+	if (b->protect_refused.size != 0) return -ENOMEM;   /* it may miss a write */
 	/* the words this writes are written under the lock; the stream through the
 	 * caller's callback below is not (see mb_block_track_lock) */
 	mb_block_track_lock(b);

@@ -1246,6 +1246,32 @@ static void guest_deaths_are_survived(const char *path) {
 		wbx_activate_host(h, &r);
 		CHECK(((u32_fn)proc(h, "WriteCleanPage"))() == 1);   /* and the write goes ahead now */
 	}
+	/* The other direction: the OS refusing to make a page the core wrote
+	 * read-only again, as a frame's epoch does to see its next write. The
+	 * page may stay writable and that write go unseen, so the machine ends
+	 * with the reason and gives no state (2026-12-15). Last here: once
+	 * refused, nothing of this machine is trusted again. Not on Windows, as
+	 * above (the host's own unit tests, test_delta, run this there). */
+	{
+		extern int mb_pal_protect_refusals;
+		typedef uint32_t (MB_GUEST_ABI *u32_fn)(void);
+		((u32_fn)proc(h, "WriteCleanPage"))();   /* written: writable until the next hold */
+		wbx_deactivate_host(h, &r);
+		mb_pal_protect_refusals = 1;
+		wbx_epoch_begin(h, &r);
+		mb_pal_protect_refusals = 0;
+		printf("run_guest: a hold refused -> %s\n", r.error_message);
+		CHECK(strstr(r.error_message, "refused a memory protection change") != NULL);
+		wbx_get_death(h, why, sizeof why, &r);
+		printf("run_guest: a hold refused -> dead=%llu: %s\n", (unsigned long long)r.data, why);
+		CHECK(r.data == 1 && strstr(why, "refused a memory protection change") != NULL
+		      && strstr(why, "vm.max_map_count") != NULL);
+		membuf after = {0};
+		wbx_save_state(h, mem_write, (uintptr_t)&after, &r);
+		CHECK(strstr(r.error_message, "refused a memory protection change") != NULL);
+		free(after.buf);
+		wbx_activate_host(h, &r);
+	}
 #endif
 	wbx_deactivate_host(h, &r);
 	wbx_destroy_host(h, &r);
