@@ -25,30 +25,102 @@
 #     fs:0x28 (zstd's DYNAMIC_BMI2 bodies, libstdc++'s rdrand helpers).
 #     -fno-stack-protector is the cure: -f flags survive target attributes.
 #
-# usage: check-wbx.sh <core.wbx>   (exits nonzero on any violation)
+# usage: check-wbx.sh <core.wbx> [<waterbox.config>]   (exits nonzero on any violation)
 set -eu
 wbx="$1"
 [ -f "$wbx" ] || { echo "check-wbx: $wbx not found" >&2; exit 1; }
 # The checks below send the tools' errors to /dev/null and end in grep or awk,
 # so a missing tool or a file it cannot read would pass as "clean". Ask first.
-for tool in readelf objdump; do
+for tool in readelf objdump od; do
 	command -v "$tool" >/dev/null 2>&1 || { echo "check-wbx: $tool is needed and was not found" >&2; exit 1; }
 done
 readelf -hW "$wbx" >/dev/null 2>&1 || { echo "check-wbx: $wbx is not an ELF file readelf can read" >&2; exit 1; }
 
-# Does the image declare TLS of its own? That is what miniBox itself keys the
-# %fs swap on (mb_elf_has_tls), so the check asks exactly the same question.
+# Does the image declare non-empty TLS of its own? That is what miniBox itself
+# keys the %fs swap on (mb_elf_has_tls), so the check asks the same question.
+# On x86-64 an image with non-empty PT_TLS also needs .wbx_fs_sites with zero
+# non-patchable %fs references (from wbx-tp-rewrite.py + -mno-tls-direct-seg-refs)
+# unless macos-x86_64 is excluded in waterbox.config, as Intel Macs cannot set
+# %fs and refuse any image without the rewrite table or with other %fs uses.
 # An archive or a single object has no segments and no linked %fs story of its
 # own; only the red-zone rule below applies to it.
 has_tls_segment=""
 if ! readelf -hW "$wbx" 2>/dev/null | grep -q 'Type:.*EXEC'; then
 	has_tls_segment="skip"
 fi
-[ "$has_tls_segment" = "skip" ] || has_tls_segment="$(readelf -lW "$wbx" 2>/dev/null | awk '$1 == "TLS" { print "yes"; exit }')"
+[ "$has_tls_segment" = "skip" ] || has_tls_segment="$(readelf -lW "$wbx" 2>/dev/null | awk '$1 == "TLS" && $6 != "" && $6 !~ /^0x0+$/ && $6 != "0" { print "yes"; exit }')"
 
+x86_tls_note=""
 if [ "$has_tls_segment" = "yes" ]; then
 	echo "check-wbx: $wbx declares PT_TLS; %fs is the guest's own and is handled by the host"
-	is_rust_style=1
+	if readelf -hW "$wbx" 2>/dev/null | grep -qE 'Machine:.*(X86-64|x86-64)'; then
+		wbx_cfg="${2:-}"
+		if [ -n "$wbx_cfg" ]; then
+			[ -f "$wbx_cfg" ] || { echo "check-wbx: $wbx_cfg not found" >&2; exit 1; }
+		else
+			d="$(dirname "$wbx")"
+			lvl=0
+			while [ "$lvl" -lt 4 ]; do
+				for cand in "$d/waterbox.config" "$d/waterbox/waterbox.config" "$d/package/waterbox.config" "$d/package-box/waterbox.config"; do
+					if [ -f "$cand" ]; then
+						wbx_cfg="$cand"
+						break
+					fi
+				done
+				[ -n "$wbx_cfg" ] && break
+				[ -e "$d/.git" ] && break
+				parent="$(dirname "$d")"
+				[ "$parent" = "$d" ] && break
+				d="$parent"
+				lvl=$((lvl + 1))
+			done
+		fi
+		check_intel_mac="yes"
+		if [ -n "$wbx_cfg" ]; then
+			command -v python3 >/dev/null 2>&1 || { echo "check-wbx: python3 is needed to read $wbx_cfg" >&2; exit 1; }
+			runs_mode="$(python3 -I - "$wbx_cfg" <<'PYEOF'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    cfg = json.load(f)
+if isinstance(cfg, dict):
+    runs_on = cfg.get("runsOn")
+    if isinstance(runs_on, list) and "macos-x86_64" not in runs_on:
+        print("exclude")
+PYEOF
+)"
+			if [ "$runs_mode" = "exclude" ]; then
+				check_intel_mac=""
+				x86_tls_note=", macos-x86_64 excluded"
+			fi
+		fi
+		if [ "$check_intel_mac" = "yes" ]; then
+			fs_sec="$(readelf -SW "$wbx" 2>/dev/null | awk '{ sub(/^.*\] */, ""); if ($1 == ".wbx_fs_sites") { print $4, $5; exit } }')"
+			if [ -z "$fs_sec" ]; then
+				echo "check-wbx: $wbx has PT_TLS on x86-64 without .wbx_fs_sites (Intel Mac refuses it; finish the link with wbx-tp-rewrite.py or exclude macos-x86_64 from runsOn)" >&2
+				exit 1
+			fi
+			fs_off_hex="${fs_sec%% *}"
+			fs_sz_hex="${fs_sec#* }"
+			fs_off=$((0x$fs_off_hex))
+			fs_sz=$((0x$fs_sz_hex))
+			if [ "$fs_sz" -lt 16 ]; then
+				echo "check-wbx: $wbx has truncated .wbx_fs_sites ($fs_sz bytes)" >&2
+				exit 1
+			fi
+			fs_hdr="$(od -An -v -t u8 -j "$fs_off" -N 16 "$wbx" | awk '{ for (i = 1; i <= NF; i++) a[++n] = $i } END { print a[1], a[2] }')"
+			fs_fmt="${fs_hdr%% *}"
+			fs_other="${fs_hdr#* }"
+			if [ "${fs_fmt:-0}" -ne 1 ]; then
+				echo "check-wbx: $wbx has unsupported .wbx_fs_sites format $fs_fmt" >&2
+				exit 1
+			fi
+			if [ "${fs_other:-0}" -ne 0 ]; then
+				echo "check-wbx: $wbx has $fs_other non-patchable %fs reference(s) in .wbx_fs_sites (Intel Mac refuses it; compile with -mno-tls-direct-seg-refs or exclude macos-x86_64 from runsOn)" >&2
+				exit 1
+			fi
+			x86_tls_note=", .wbx_fs_sites clean"
+		fi
+	fi
 fi
 
 tls=""
@@ -218,4 +290,8 @@ if [ "$has_tls_segment" != "skip" ]; then
 	fi
 fi
 
-echo "check-wbx: $wbx clean (no TLS symbols, no %fs accesses, nothing below rsp${unsigned:-})"
+if [ "$has_tls_segment" = "yes" ]; then
+	echo "check-wbx: $wbx clean (PT_TLS; %fs handled by host${x86_tls_note:-}, nothing below rsp${unsigned:-})"
+else
+	echo "check-wbx: $wbx clean (no TLS symbols, no %fs accesses, nothing below rsp${unsigned:-})"
+fi
