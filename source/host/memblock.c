@@ -1428,24 +1428,88 @@ const void *mb_block_read_view(mb_block *b, uintptr_t addr, uintptr_t len) {
 		/* remembered, so no piece under it is given back */
 		const size_t first = (addr - b->addr.start) >> MB_PAGESHIFT;
 		const size_t end = ((addr - b->addr.start + len - 1) >> MB_PAGESHIFT) + 1;
-		bool known = false;
 		mb_block_track_lock(b);
-		for (size_t v = 0; v < b->nread_views && !known; v++)
-			known = b->read_views[v][0] <= first && end <= b->read_views[v][1];
-		if (!known) {
-			size_t (*grown)[2] = realloc(b->read_views, (b->nread_views + 1) * sizeof *grown);
-			if (grown) {
-				b->read_views = grown;
-				b->read_views[b->nread_views][0] = first;
-				b->read_views[b->nread_views][1] = end;
-				b->nread_views++;
-				known = true;
-			}
-		}
+		const bool known = mb_read_views_note(&b->read_views, &b->nread_views, first, end);
 		mb_block_track_unlock(b);
 		if (!known) return NULL;   /* not remembered: its pieces could go */
 	}
 	return (const void *)mirror_addr(b, addr);
+}
+
+/* Records the pages [first, end) in a list of read views, merged with every
+ * view it overlaps or touches, so that the list stays as short as the ranges
+ * read allow: a memory tool reading address after address, each one a new
+ * entry before, made a list that every free walked (2026-12-15). A merge
+ * pins exactly the pages its parts did. False when there was no memory to
+ * grow the list, which is left as it was. */
+bool mb_read_views_note(size_t (**views)[2], size_t *n, size_t first, size_t end) {
+	size_t lo = first, hi = end;
+	size_t merged = 0;
+	for (size_t v = 0; v < *n; ) {
+		size_t *r = (*views)[v];
+		if (merged == 0 && r[0] <= lo && hi <= r[1]) return true;   /* already there whole */
+		if (r[0] <= hi && lo <= r[1]) {
+			/* overlaps or touches: take it in, and drop it from the list */
+			if (r[0] < lo) lo = r[0];
+			if (r[1] > hi) hi = r[1];
+			(*views)[v][0] = (*views)[*n - 1][0];
+			(*views)[v][1] = (*views)[*n - 1][1];
+			(*n)--;
+			merged++;
+			v = 0;   /* the wider range may now touch one already passed */
+			continue;
+		}
+		v++;
+	}
+	if (merged == 0) {
+		size_t (*grown)[2] = realloc(*views, (*n + 1) * sizeof *grown);
+		if (grown == NULL) return false;
+		*views = grown;
+	}
+	/* a merge freed at least one slot, so there is room without growing */
+	(*views)[*n][0] = lo;
+	(*views)[*n][1] = hi;
+	(*n)++;
+	return true;
+}
+
+/* For host code that only COPIES the guest's bytes out - a frontend's memory
+ * tools, Lua, RAM Watch - and keeps no pointer: the bytes [addr, addr+len)
+ * into dst, through the mirror as mb_block_read_view reads them, so a page
+ * the guest protected does not fault. Unlike a read view it gives memory to
+ * nothing and remembers nothing: a page of a lazy block with no memory behind
+ * it reads as zeros (page_bytes) and stays without any, and no piece is kept
+ * from being given back afterwards (2026-12-15). -EINVAL outside the block. */
+int mb_block_read_copy(mb_block *b, uintptr_t addr, uintptr_t len, void *dst) {
+	if (len == 0 || addr < b->addr.start || addr - b->addr.start >= b->addr.size
+		|| len > b->addr.size - (addr - b->addr.start)) return -EINVAL;
+	uint8_t *out = (uint8_t *)dst;
+	if (!b->handle.lazy) {
+		/* every page has memory behind it for the block's life */
+		memcpy(out, (const void *)mirror_addr(b, addr), len);
+		return 0;
+	}
+	/* A lazy block's pages gain and lose memory as the guest maps and frees
+	 * them, so each run is copied under the lock that changes them, a
+	 * megabyte at a time so a long copy does not keep the guest's fault
+	 * handler waiting. */
+	const uintptr_t chunk = (uintptr_t)256 << MB_PAGESHIFT;
+	uintptr_t at = addr;
+	const uintptr_t end = addr + len;
+	while (at < end) {
+		const uintptr_t stop = end - at > chunk ? at + chunk : end;
+		mb_block_track_lock(b);
+		while (at < stop) {
+			const size_t i = (at - b->addr.start) >> MB_PAGESHIFT;
+			const uintptr_t page_end = b->addr.start + ((uintptr_t)(i + 1) << MB_PAGESHIFT);
+			const uintptr_t n = (page_end < stop ? page_end : stop) - at;
+			memcpy(out, (const uint8_t *)page_bytes(b, i) + (at & (MB_PAGESIZE - 1)), n);
+			out += n;
+			at += n;
+		}
+		mb_block_track_unlock(b);
+	}
+	return 0;
 }
 
 bool mb_block_range_is_free(mb_block *b, mb_range addr) {

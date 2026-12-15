@@ -218,6 +218,20 @@ int main(int argc, char **argv) {
 			printf("read view -> the bytes %s, the guest's handler ran %llu times (expect 0)\n",
 				same ? "are there" : "DIFFER", (unsigned long long)(afterView - before));
 			CHECK(afterView == before);
+			/* and copied (wbx_guest_read_copy, 2026-12-15): the same bytes, the
+			 * handler not run either */
+			static uint8_t copy[4096];
+			memset(copy, 0, sizeof copy);
+			wbx_guest_read_copy(h, (uintptr_t)page, 4096, copy, &r);
+			CHECK(!r.error_message[0] && r.data == 4096);
+			int copied = 1;
+			for (int i = 0; copied && i < 4096; i++)
+				if (copy[i] != (uint8_t)(i * 7 + 3)) copied = 0;
+			CHECK(copied);
+			const uint64_t afterCopy = HandlerRuns();
+			printf("read copy -> the bytes %s, the guest's handler ran %llu times (expect 0)\n",
+				copied ? "are there" : "DIFFER", (unsigned long long)(afterCopy - afterView));
+			CHECK(afterCopy == afterView);
 			const uint8_t direct = *(volatile const uint8_t *)(uintptr_t)(page + 1);
 			const uint64_t afterDirect = HandlerRuns();
 			printf("direct read -> %u, the guest's handler ran %llu times (expect 1: the control)\n",
@@ -229,6 +243,10 @@ int main(int argc, char **argv) {
 			wbx_guest_read_view(h, (uintptr_t)&fails, sizeof fails, &r);
 			CHECK(r.error_message[0] != 0);
 			wbx_guest_read_view(h, (uintptr_t)page, 0, &r);
+			CHECK(r.error_message[0] != 0);
+			wbx_guest_read_copy(h, (uintptr_t)&fails, sizeof fails, copy, &r);
+			CHECK(r.error_message[0] != 0);
+			wbx_guest_read_copy(h, (uintptr_t)page, 0, copy, &r);
 			CHECK(r.error_message[0] != 0);
 		}
 		/* a machine that died in one of these answered 0 as well */

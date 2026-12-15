@@ -383,6 +383,15 @@ bool mb_host_guest_can(mb_host *h, uintptr_t addr, uintptr_t len, bool write);
  * the block, or a lazy block's page has no memory and the OS gives it none. */
 const void *mb_block_read_view(mb_block *b, uintptr_t addr, uintptr_t len);
 const void *mb_host_read_view(mb_host *h, uintptr_t addr, uintptr_t len);
+/* The same bytes COPIED into dst, for host code that keeps no pointer: no
+ * memory is given to anything and nothing is remembered, so no piece is kept
+ * from going back to the OS (memblock.c). 0, or -EINVAL when the range is not
+ * the block's (the guest's, for the host's). */
+int mb_block_read_copy(mb_block *b, uintptr_t addr, uintptr_t len, void *dst);
+int mb_host_read_copy(mb_host *h, uintptr_t addr, uintptr_t len, void *dst);
+/* A read view's pages [first, end), noted in a list kept merged (memblock.c);
+ * here so the tests can reach it on every system. */
+bool mb_read_views_note(size_t (**views)[2], size_t *n, size_t first, size_t end);
 int  mb_block_mark_invisible(mb_block *b, mb_range addr);
 int  mb_block_copy_from_external(mb_block *b, const uint8_t *src, uintptr_t start, uintptr_t len);
 int  mb_block_seal(mb_block *b);

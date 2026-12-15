@@ -193,6 +193,13 @@ const void *mb_host_read_view(mb_host *h, uintptr_t addr, uintptr_t len)
 	return mb_block_read_view(h->block, addr, len);
 }
 
+/* The same bytes, copied, keeping nothing: see mb_block_read_copy */
+int mb_host_read_copy(mb_host *h, uintptr_t addr, uintptr_t len, void *dst)
+{
+	if (dst == NULL || !guest_owns(h, addr, len)) return -EINVAL;
+	return mb_block_read_copy(h->block, addr, len, dst);
+}
+
 /* A NUL-terminated string in guest memory, or NULL. The scan stops at the end
  * of the arena, so an unterminated string cannot walk the host off the end. */
 static const char *guest_str(mb_host *h, uintptr_t addr)

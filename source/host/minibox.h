@@ -179,6 +179,14 @@ void wbx_guest_range_ok(mb_host *obj, uintptr_t addr, uintptr_t len, bool write,
  * An error when the range is not the guest's memory, or the OS gives it no
  * memory (Windows, a block over 4 GiB, out of memory). */
 void wbx_guest_read_view(mb_host *obj, uintptr_t addr, uintptr_t len, mb_return *ret);
+/* The same bytes [addr, addr+len) COPIED into `dest` (len bytes), for a
+ * frontend that keeps no pointer: Lua, RAM Watch, any read that is over once
+ * the bytes are copied. Nothing is remembered and no memory is given to
+ * anything: on Windows a block over 4 GiB keeps no piece back from the OS for
+ * it, as a read view's pointer does (2026-12-15), and a page with no memory
+ * behind it reads as zeros. ret->data is len; an error when the range is not
+ * the guest's memory. */
+void wbx_guest_read_copy(mb_host *obj, uintptr_t addr, uintptr_t len, void *dest, mb_return *ret);
 void wbx_get_page_data(mb_host *obj, uintptr_t index, mb_return *ret);
 /* Whether the guest has died - aborted, halted, faulted, exited, or asked for
  * something the host does not provide - and why, as one line for a person.

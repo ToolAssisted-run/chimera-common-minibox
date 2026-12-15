@@ -665,6 +665,16 @@ and reads zero, and a piece of such a block that a read view points into is
 never given back to the OS (below). Writes still go through the guest's view,
 where dirty tracking sees them.
 
+A read that is over once the bytes are copied (a Lua script, a RAM Watch, a
+value asked of the MCP server) needs no pointer: `wbx_guest_read_copy`
+(2026-12-15, additive) copies the same bytes, from the same mirror, into the
+caller's buffer. It remembers nothing and gives memory to nothing, so it
+keeps no piece of a lazy block from going back to the OS, and a page with no
+memory behind it reads as zeros and stays without any. The list of read
+views a block remembers is kept merged: a range that overlaps or touches
+one already there widens it, so a tool reading page after page leaves one
+entry, not one for each page, for every free to walk.
+
 On Windows a lazy block is made of 16 MiB pieces, each its own section, and
 both of its views are built of them on reserved address space (2026-10-18):
 a page of a view of a section cannot be given back on its own, so before,
