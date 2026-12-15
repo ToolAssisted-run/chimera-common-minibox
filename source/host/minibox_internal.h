@@ -237,6 +237,13 @@ typedef struct mb_block {
 	bool load_touched;
 	bool swapped_in;
 	uint8_t said_protect_refused;   /* times refresh_range told the log (at most 8) */
+	/* The first run of pages the OS refused a protection that is not
+	 * writable, with a page in use in it (size 0: none): a hold, or the
+	 * guest's own read-only or no-access change. Such a page may stay
+	 * writable, so its next write is never seen; from then on the block gives
+	 * no seal, epoch, planned state, state size, delta or state, and takes no
+	 * load or delta (memblock.c, protect_refused; mb_block_protect_refused). */
+	mb_range protect_refused;
 	bool active;
 	uint8_t hash[32];
 	mb_handle handle;
@@ -378,6 +385,15 @@ bool mb_host_guest_can(mb_host *h, uintptr_t addr, uintptr_t len, bool write);
  * the block, or a lazy block's page has no memory and the OS gives it none. */
 const void *mb_block_read_view(mb_block *b, uintptr_t addr, uintptr_t len);
 const void *mb_host_read_view(mb_host *h, uintptr_t addr, uintptr_t len);
+/* The same bytes COPIED into dst, for host code that keeps no pointer: no
+ * memory is given to anything and nothing is remembered, so no piece is kept
+ * from going back to the OS (memblock.c). 0, or -EINVAL when the range is not
+ * the block's (the guest's, for the host's). */
+int mb_block_read_copy(mb_block *b, uintptr_t addr, uintptr_t len, void *dst);
+int mb_host_read_copy(mb_host *h, uintptr_t addr, uintptr_t len, void *dst);
+/* A read view's pages [first, end), noted in a list kept merged (memblock.c);
+ * here so the tests can reach it on every system. */
+bool mb_read_views_note(size_t (**views)[2], size_t *n, size_t first, size_t end);
 int  mb_block_mark_invisible(mb_block *b, mb_range addr);
 int  mb_block_copy_from_external(mb_block *b, const uint8_t *src, uintptr_t start, uintptr_t len);
 int  mb_block_seal(mb_block *b);
@@ -392,8 +408,8 @@ const uint8_t *mb_block_hash(const mb_block *b);  /* 32 bytes; valid once sealed
 bool mb_block_commit_on_fault(mb_block *b, uintptr_t addr, bool write, bool *oom);
 #ifdef _WIN32
 extern int mb_pal_commit_refusals;   /* tests: commits to refuse (pal_win.c) */
-extern int mb_pal_protect_refusals;  /* tests: protection changes to refuse (pal_linux.c) */
 #endif
+extern int mb_pal_protect_refusals;  /* tests: protection changes to refuse (each pal_*.c) */
 
 int mb_block_save_state(mb_block *b, mb_write_cb w, uintptr_t ud);
 int mb_block_load_state(mb_block *b, mb_read_cb r, uintptr_t ud);
@@ -450,6 +466,15 @@ int mb_block_delta_compose(mb_read_cb ra, uintptr_t uda, mb_read_cb rb, uintptr_
 void mb_block_epoch_clear(mb_block *b);
 /* how many pages the open epoch has touched (for budgeting and for tests) */
 size_t mb_block_epoch_page_count(const mb_block *b);
+/* The run of pages the OS refused a protection that is not writable, with a
+ * page in use in it (a hold, or the guest's own read-only or no-access
+ * change), or size 0. Once it is set, the writes to those pages may go
+ * unseen, so mb_block_seal, mb_block_epoch_begin, mb_block_state_size (0),
+ * mb_block_state_plan, mb_block_delta_save, mb_block_save_state,
+ * mb_block_load_state and mb_block_delta_apply fail, and the host ends the
+ * machine with the reason - in the guest's own system call when that made
+ * the change (MACHINE-SPEC, "A broken guest ends the machine"). */
+mb_range mb_block_protect_refused(const mb_block *b);
 
 /* ---- tripguard.c ---- */
 void mb_tripguard_register(mb_block *b);

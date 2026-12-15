@@ -1161,6 +1161,156 @@ static void test_held_is_never_true_on_a_writable_page(void) {
 	mb_block_free(b);
 }
 
+/* The OS refusing to make a written page read-only again, as an epoch does to
+ * see its next write (on Linux, past vm.max_map_count). Before 2026-12-15 the
+ * refusal was said in the log and the page recorded as held: the page stayed
+ * writable, the guest's next write to it faulted nowhere, and the frame's
+ * delta left it out. Now the epoch fails, and so does everything after it
+ * that would hand out the machine: a delta, a state, a planned state, the
+ * next epoch. Broken on purpose: with protect_refused keeping nothing (as
+ * before), the CHECKs below fail. */
+static void test_a_refused_hold_stops_the_block(void) {
+	mb_block *b = sealed(0x20000);
+	gp(b, 0x5000)[0] = 1;                       /* page 5: dirty and writable */
+	CHECK_EQ(mb_block_protect_refused(b).size, 0);
+	const size_t size = mb_block_state_size(b);  /* room for a state, before */
+	uint8_t *dest = (uint8_t *)calloc(1, size);
+	CHECK(dest != NULL);
+
+	mb_pal_protect_refusals = 1;                /* the hold of page 5 */
+	CHECK(mb_block_epoch_begin(b) != 0);
+	mb_pal_protect_refusals = 0;
+	CHECK(mb_range_contains(mb_block_protect_refused(b), b->addr.start + 0x5000));
+
+	/* the write that would have gone unseen */
+	gp(b, 0x5000)[0] = 2;
+	membuf d = { 0 };
+	CHECK(mb_block_delta_save(b, true, membuf_write, (uintptr_t)&d) != 0);
+	CHECK(mb_block_save_state(b, membuf_write, (uintptr_t)&d) != 0);
+	CHECK_EQ(mb_block_state_size(b), 0);         /* no room is asked for a state */
+	CHECK_EQ(mb_block_state_plan(b, dest), 0);
+	CHECK_EQ(mb_block_plan_count(b), 0);        /* and no plan is left open */
+	CHECK(mb_block_epoch_begin(b) != 0);         /* nor does a later epoch forget it */
+	free(dest);
+	membuf_free(&d);
+	mb_block_free(b);
+}
+
+/* A refused change that makes pages WRITABLE is not one: the page stays
+ * read-only, so the guest's write faults and is seen (and the fault handler
+ * ends the machine if it is refused again). Here a written page the guest
+ * made read-only is made writable again, and the OS refuses. */
+static void test_a_refused_release_is_not_a_refused_hold(void) {
+	mb_block *b = sealed(0x40000);
+	/* a whole host page (a group of machine pages where the host's page is
+	 * larger), so that what is asked of the system is what this page asks */
+	const uintptr_t group = (uintptr_t)mb_group_pages() * MB_PAGESIZE;
+	const uintptr_t at = group > 0x10000 ? group : 0x10000;
+	for (uintptr_t o = 0; o < group; o += MB_PAGESIZE) gp(b, at + o)[0] = 1;   /* dirty */
+	mb_range seven = { b->addr.start + at, group };
+	CHECK_EQ(mb_block_mprotect(b, seven, MB_PROT_R), 0);
+	mb_pal_protect_refusals = 1;
+	CHECK_EQ(mb_block_mprotect(b, seven, MB_PROT_RW), 0);
+	mb_pal_protect_refusals = 0;
+	CHECK_EQ(mb_block_protect_refused(b).size, 0);
+	CHECK_EQ(mb_block_epoch_begin(b), 0);
+	mb_block_free(b);
+}
+
+/* A load's own refreshes can be the refused ones: loading a state makes a
+ * written page clean, and the page is held again for its baseline. Refused,
+ * the load fails, and every load and delta after it is refused before it
+ * touches memory: the page the system left writable could be written unseen
+ * and then be taken for clean, keeping the core's bytes where the state's
+ * baseline belongs (2026-12-15). Broken on purpose: with the two load
+ * functions not looking at the refusal, the CHECKs below fail. */
+static void test_a_refused_hold_in_a_load_stops_the_block(void) {
+	mb_block *b = sealed(0x20000);
+	membuf anchor = { 0 };
+	CHECK_EQ(mb_block_save_state(b, membuf_write, (uintptr_t)&anchor), 0);   /* page 5 clean */
+	CHECK_EQ(mb_block_epoch_begin(b), 0);
+	gp(b, 0x6000)[0] = 0x33;
+	membuf fwd = { 0 };
+	CHECK_EQ(mb_block_delta_save(b, true, membuf_write, (uintptr_t)&fwd), 0);
+	gp(b, 0x5000)[0] = 1;                       /* page 5: dirty and writable */
+
+	mb_pal_protect_refusals = 1;                /* the load holding page 5 again */
+	anchor.pos = 0;
+	CHECK(mb_block_load_state(b, membuf_read, (uintptr_t)&anchor) != 0);
+	mb_pal_protect_refusals = 0;
+	CHECK(mb_range_contains(mb_block_protect_refused(b), b->addr.start + 0x5000));
+
+	/* the next load and delta are refused before they touch anything */
+	gp(b, 0x7000)[0] = 0x44;
+	anchor.pos = 0;
+	CHECK(mb_block_load_state(b, membuf_read, (uintptr_t)&anchor) != 0);
+	CHECK_EQ(gp(b, 0x7000)[0], 0x44);
+	fwd.pos = 0;
+	CHECK(mb_block_delta_apply(b, membuf_read, (uintptr_t)&fwd) != 0);
+	CHECK_EQ(gp(b, 0x7000)[0], 0x44);
+	CHECK(mb_block_epoch_begin(b) != 0);
+	membuf_free(&anchor); membuf_free(&fwd);
+	mb_block_free(b);
+}
+
+/* The core's OWN change to read-only, refused (the PS3 core re-protects its
+ * video memory all the time): the page was written this frame, so the
+ * system has it writable, and its status says read-only. Its next write
+ * would raise no fault - not the tracking's, not the core's own handler's -
+ * and the frame's delta would leave it out. Kept as a hold refused is, so
+ * the next epoch fails (2026-12-15). Broken on purpose: with only pages the
+ * guest may write counted (the first rule), the epoch succeeds. */
+static void test_a_refused_read_only_change_of_the_core_stops_the_block(void) {
+	mb_block *b = sealed(0x40000);
+	/* a whole host page: where the host's page holds several machine pages,
+	 * a read-only page whose neighbours there are writable was never made
+	 * read-only, so the case is the group's */
+	const uintptr_t group = (uintptr_t)mb_group_pages() * MB_PAGESIZE;
+	const uintptr_t at = group > 0x10000 ? group : 0x10000;
+	CHECK_EQ(mb_block_epoch_begin(b), 0);
+	for (uintptr_t o = 0; o < group; o += MB_PAGESIZE) gp(b, at + o)[0] = 1;   /* written this frame */
+	mb_range eight = { b->addr.start + at, group };
+	mb_pal_protect_refusals = 1;
+	mb_block_mprotect(b, eight, MB_PROT_R);     /* the core's own mprotect, refused */
+	mb_pal_protect_refusals = 0;
+	CHECK(mb_range_contains(mb_block_protect_refused(b), b->addr.start + at));
+	CHECK(mb_block_epoch_begin(b) != 0);
+	mb_block_free(b);
+}
+
+/* A refused change of a FREE page is not counted: nothing is there to be
+ * written unseen. */
+static void test_a_refused_change_of_a_free_page_is_not_kept(void) {
+	mb_block *b = sealed(0x40000);
+	/* a whole host page: a free page that shares one with pages in use is
+	 * rightly kept, as those pages are */
+	const uintptr_t group = (uintptr_t)mb_group_pages() * MB_PAGESIZE;
+	const uintptr_t at = group > 0x10000 ? group : 0x10000;
+	mb_range nine = { b->addr.start + at, group };
+	mb_pal_protect_refusals = 1;
+	CHECK_EQ(mb_block_munmap(b, nine), 0);
+	mb_pal_protect_refusals = 0;
+	CHECK_EQ(mb_block_protect_refused(b).size, 0);
+	CHECK_EQ(mb_block_epoch_begin(b), 0);
+	mb_block_free(b);
+}
+
+/* A refusal before the seal leaves no baseline to trust: the seal fails. */
+static void test_a_refused_hold_at_the_seal_refuses_it(void) {
+	mb_range a = { 0x36f00000000ull, 0x20000 };
+	mb_block *b = mb_block_new(a);
+	mb_block_activate(b);
+	mb_range r = { b->addr.start, 0x20000 };
+	CHECK_EQ(mb_block_mmap_fixed(b, r, MB_PROT_RW, true), 0);
+	gp(b, 0x3000)[0] = 1;                       /* written before the seal */
+	mb_pal_protect_refusals = 1;                /* the seal's refresh */
+	CHECK(mb_block_seal(b) != 0);
+	mb_pal_protect_refusals = 0;
+	CHECK(!b->sealed);
+	CHECK(mb_block_protect_refused(b).size != 0);
+	mb_block_free(b);
+}
+
 static void run_all(void) {
 	RUN(test_epoch_tracks_what_changed);
 	RUN(test_forward_delta_reproduces);
@@ -1191,6 +1341,12 @@ static void run_all(void) {
 	RUN(test_a_hold_outlives_its_epoch);
 	RUN(test_a_hold_survives_a_planned_state);
 	RUN(test_held_is_never_true_on_a_writable_page);
+	RUN(test_a_refused_hold_stops_the_block);
+	RUN(test_a_refused_hold_in_a_load_stops_the_block);
+	RUN(test_a_refused_read_only_change_of_the_core_stops_the_block);
+	RUN(test_a_refused_change_of_a_free_page_is_not_kept);
+	RUN(test_a_refused_release_is_not_a_refused_hold);
+	RUN(test_a_refused_hold_at_the_seal_refuses_it);
 }
 
 TEST_MAIN()

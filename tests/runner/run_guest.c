@@ -1246,11 +1246,83 @@ static void guest_deaths_are_survived(const char *path) {
 		wbx_activate_host(h, &r);
 		CHECK(((u32_fn)proc(h, "WriteCleanPage"))() == 1);   /* and the write goes ahead now */
 	}
+	/* The other direction: the OS refusing to make a page the core wrote
+	 * read-only again, as a frame's epoch does to see its next write. The
+	 * page may stay writable and that write go unseen, so the machine ends
+	 * with the reason and gives no state (2026-12-15). Last here: once
+	 * refused, nothing of this machine is trusted again. Not on Windows, as
+	 * above (the host's own unit tests, test_delta, run this there). */
+	{
+		extern int mb_pal_protect_refusals;
+		typedef uint32_t (MB_GUEST_ABI *u32_fn)(void);
+		((u32_fn)proc(h, "WriteCleanPage"))();   /* written: writable until the next hold */
+		wbx_deactivate_host(h, &r);
+		mb_pal_protect_refusals = 1;
+		wbx_epoch_begin(h, &r);
+		mb_pal_protect_refusals = 0;
+		printf("run_guest: a hold refused -> %s\n", r.error_message);
+		CHECK(strstr(r.error_message, "refused a memory protection change") != NULL);
+		wbx_get_death(h, why, sizeof why, &r);
+		printf("run_guest: a hold refused -> dead=%llu: %s\n", (unsigned long long)r.data, why);
+		CHECK(r.data == 1 && strstr(why, "refused a memory protection change") != NULL);
+#if defined(__linux__)
+		CHECK(strstr(why, "vm.max_map_count") != NULL);   /* the advice, in a Linux build only */
+#endif
+		membuf after = {0};
+		wbx_save_state(h, mem_write, (uintptr_t)&after, &r);
+		CHECK(strstr(r.error_message, "refused a memory protection change") != NULL);
+		free(after.buf);
+		/* nor does a state bring it back: the load is refused, and the
+		 * machine stays dead with the same reason */
+		state.pos = 0;
+		wbx_load_state(h, mem_read, (uintptr_t)&state, &r);
+		printf("run_guest: a state loaded after it -> %s\n", r.error_message[0] ? (const char *)r.error_message : "LOADED");
+		CHECK(strstr(r.error_message, "refused a memory protection change") != NULL);
+		wbx_get_death(h, why, sizeof why, &r);
+		CHECK(r.data == 1 && strstr(why, "refused a memory protection change") != NULL);
+		wbx_activate_host(h, &r);
+	}
 #endif
 	wbx_deactivate_host(h, &r);
 	wbx_destroy_host(h, &r);
 	free(state.buf);
 }
+
+#ifndef _WIN32
+/* The core's own change to read-only, refused (2026-12-15): the machine ends
+ * in that mprotect, with the reason, before any epoch, state or load asks -
+ * with the state history off none may come. A machine of its own: once
+ * refused, nothing of it is trusted again. Not on Windows, as the refusals
+ * above (test_delta covers the rule there). */
+static void own_refused_protection_ends_the_machine(const char *path) {
+	typedef uint64_t (MB_GUEST_ABI *u64_fn)(void);
+	typedef uint32_t (MB_GUEST_ABI *u32_fn)(void);
+	extern int mb_pal_protect_refusals;
+	mb_return r;
+	mb_host *h = make_host(path, 0xABCD);
+	wbx_activate_host(h, &r);
+	((setcb_fn)proc(h, "SetLogCallback"))(0);
+	CHECK(((init_fn)proc(h, "Init"))() == 1);
+	seal_and_activate(h);
+	CHECK(((u64_fn)proc(h, "MapAreaToProtect"))() != 0);
+	char why[512];
+	wbx_get_death(h, why, sizeof why, &r);
+	CHECK(r.data == 0);
+	mb_pal_protect_refusals = 1;
+	const uint32_t answered = ((u32_fn)proc(h, "ProtectAreaReadOnly"))();
+	mb_pal_protect_refusals = 0;
+	wbx_get_death(h, why, sizeof why, &r);
+	printf("run_guest: the core's own read-only change refused -> returned %u, dead=%llu: %s\n",
+	       answered, (unsigned long long)r.data, why);
+	CHECK(answered == 0);   /* it did not come back from the call */
+	CHECK(r.data == 1 && strstr(why, "refused a memory protection change") != NULL);
+#if defined(__linux__)
+	CHECK(strstr(why, "vm.max_map_count") != NULL);
+#endif
+	wbx_deactivate_host(h, &r);
+	wbx_destroy_host(h, &r);
+}
+#endif
 
 /* ---- the functions kit (waterbox_functions.h, Chimera issue 711) ----------
  * kit-functions.wbx registers add, echo, refuse, big, bump and peek. The
@@ -1987,6 +2059,9 @@ int main(int argc, char **argv) {
 
 	/* ---- a guest that dies does not take the host with it ---- */
 	guest_deaths_are_survived(path);
+#ifndef _WIN32
+	own_refused_protection_ends_the_machine(path);
+#endif
 #ifdef _WIN32
 	out_of_memory_is_said(path);
 #endif

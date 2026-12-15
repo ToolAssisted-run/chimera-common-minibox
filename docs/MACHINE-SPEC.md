@@ -192,7 +192,8 @@ A one-shot operation after core init, before any savestate. Steps, in order:
 3. Memory block seal: for every dirty non-invisible page, clear dirty and set
    its snapshot to None (the live image becomes the baseline; on Windows an
    RWStack page instead keeps a snapshot and stays dirty). Refresh protections (now
-   all writable pages are mapped R/RX). Compute the block hash: SHA-256 of the
+   all writable pages are mapped R/RX; when the OS refuses that, the seal
+   fails, section "A broken guest ends the machine"). Compute the block hash: SHA-256 of the
    block address range followed by, per page, a tag byte 1 (None), 2
    (ZeroFilled), or the 4096 snapshot bytes (Data). Mark sealed.
 
@@ -275,7 +276,9 @@ soft spot there): a state of another sealed baseline is refused before any
 memory moves. A load refused before any memory moved (the magics, the ELF
 hash, the block's hash and address) leaves the machine as it was; a load that
 fails after that has a mix of two machines, and poisons the instance: it is
-dead, as after a crash, until a state loads (2026-10-18).
+dead, as after a crash, until a state loads (2026-10-18) - except a machine
+ended by a refused protection change, which no load revives ("A broken guest
+ends the machine", 2026-12-15).
 
 ## 7. Syscall surface (observable)
 
@@ -664,6 +667,16 @@ and reads zero, and a piece of such a block that a read view points into is
 never given back to the OS (below). Writes still go through the guest's view,
 where dirty tracking sees them.
 
+A read that is over once the bytes are copied (a Lua script, a RAM Watch, a
+value asked of the MCP server) needs no pointer: `wbx_guest_read_copy`
+(2026-12-15, additive) copies the same bytes, from the same mirror, into the
+caller's buffer. It remembers nothing and gives memory to nothing, so it
+keeps no piece of a lazy block from going back to the OS, and a page with no
+memory behind it reads as zeros and stays without any. The list of read
+views a block remembers is kept merged: a range that overlaps or touches
+one already there widens it, so a tool reading page after page leaves one
+entry, not one for each page, for every free to walk.
+
 On Windows a lazy block is made of 16 MiB pieces, each its own section, and
 both of its views are built of them on reserved address space (2026-10-18):
 a page of a view of a section cannot be given back on its own, so before,
@@ -695,6 +708,30 @@ can do to the process that hosts it.
   checked for the bytes it will actually write.
 - The OS refusing a protection change a tracked write needs (on Linux,
   vm.max_map_count) is the guest's death with that reason.
+- So is the OS refusing the other way (2026-12-15): a change to a protection
+  that is not writable, of a page in use (not free, with memory behind it) -
+  making read-only again a page the guest may write so that its next write
+  is seen (the seal's baseline, a frame's epoch, a planned state, a load
+  holding again the pages it made clean), or the guest's own mprotect to
+  read-only or no access. Where a host page holds several machine pages, it
+  is what each group of them wants that is judged, not what the OS was asked
+  (on Apple silicon a group that wants RWX is asked RX or RW). The page may
+  have stayed writable (and Linux may change part of a range and not the
+  rest), so a write to it could be missed by every state and delta after,
+  and by the guest's own fault handler. The first such refusal is kept. The
+  seal then fails, which refuses the machine as it opens; a guest's own
+  mmap, mremap, mprotect, munmap or madvise that caused one ends the guest
+  in that call; and from then on an epoch, a planned state (which then asks
+  for no room: the state size is 0), a delta, a state, a state load and a
+  delta applied all fail - a load before it touches memory - and the machine
+  is dead with the reason (wbx_get_death), which in a Linux build says to
+  raise vm.max_map_count. That machine stays dead: no load brings it back,
+  since the pages' protection is not known again, and the reason stays this
+  one. A new machine, as opening the project again makes, starts clean. A
+  load whose own refreshes were refused fails with this reason, not as a
+  load that stopped half way. A refused change TO a writable protection is
+  not kept: the page stays read-only, its write faults, and the fault
+  handler ends the machine if that is refused too (above).
 - A load that fails after it replaced memory poisons the machine (section 6).
 - A breakpoint instruction in guest code (int3 on x86-64, brk on aarch64) is
   the guest's death, "the core stopped at a breakpoint at <address>", with the

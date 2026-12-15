@@ -311,6 +311,10 @@ void wbx_guest_read_view(mb_host *obj, uintptr_t addr, uintptr_t len, mb_return 
 	if (view == NULL) { err(ret, "not the guest's memory, or no memory could be given to it"); return; }
 	ok(ret, (uintptr_t)view);
 }
+void wbx_guest_read_copy(mb_host *obj, uintptr_t addr, uintptr_t len, void *dest, mb_return *ret) {
+	if (mb_host_read_copy(obj, addr, len, dest) != 0) { err(ret, "not the guest's memory"); return; }
+	ok(ret, len);
+}
 
 /* The sealed machine's identity, 32 bytes, copied into the caller's buffer.
  * A caller that CACHES states across sessions needs this: two boots of one core

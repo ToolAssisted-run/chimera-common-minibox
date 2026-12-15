@@ -193,6 +193,13 @@ const void *mb_host_read_view(mb_host *h, uintptr_t addr, uintptr_t len)
 	return mb_block_read_view(h->block, addr, len);
 }
 
+/* The same bytes, copied, keeping nothing: see mb_block_read_copy */
+int mb_host_read_copy(mb_host *h, uintptr_t addr, uintptr_t len, void *dst)
+{
+	if (dst == NULL || !guest_owns(h, addr, len)) return -EINVAL;
+	return mb_block_read_copy(h->block, addr, len, dst);
+}
+
 /* A NUL-terminated string in guest memory, or NULL. The scan stops at the end
  * of the arena, so an unterminated string cannot walk the host off the end. */
 static const char *guest_str(mb_host *h, uintptr_t addr)
@@ -365,6 +372,67 @@ void mb_host_stop_cancel(mb_host *h) { __atomic_store_n(&h->context.stop_pending
 uint64_t mb_host_activity(mb_host *h) { return mb_work(&h->context); }
 
 void mb_host_count_work_from(mb_host *h, const uint64_t *counter) { h->context.extra_work = counter; }
+
+/* The reason a machine ends with when the OS refused to make pages in use
+ * read-only (memblock.c, protect_refused): what happened, and what to do.
+ * The limit on memory maps is Linux's, so only a Linux build names it; it
+ * names no number to set, as the distributions' defaults differ and one may
+ * already be what a number here would say. At most 249 bytes with the
+ * longest count and address, so it fits the 256 of an error and the 512 of
+ * a death. */
+static void protection_refused_reason(const mb_range r, char *why, size_t n) {
+	snprintf(why, n,
+	         "the system refused a memory protection change that tracking the core's writes needed"
+	         " (%zu pages at %p)."
+#if defined(__linux__)
+	         " On Linux, raise the limit vm.max_map_count (sudo sysctl -w vm.max_map_count=<larger>)"
+	         " and open the project again",
+#else
+	         " Open the project again",
+#endif
+	         (size_t)(r.size >> MB_PAGESHIFT), (void *)r.start);
+}
+
+/* The OS refused to make pages read-only that are in use, so their writes
+ * may go unseen and no state or delta of this machine can be trusted, nor a
+ * state loaded onto it (memblock.c, protect_refused). The machine ends with
+ * the reason, as when the fault handler is refused (owner's rule of
+ * 2026-10-18, a broken core ends its machine; for these, 2026-12-15), and
+ * stays dead: no load brings THIS machine back (a new machine, as opening
+ * the project again makes, starts clean), and the reason given is this one
+ * whatever ended it first. True when that is so, with the reason in errbuf
+ * too. */
+static bool end_if_protection_refused(mb_host *h, char *errbuf, size_t errlen) {
+	const mb_range r = mb_block_protect_refused(h->block);
+	if (r.size == 0) return false;
+	char why[256];
+	protection_refused_reason(r, why, sizeof why);
+	if (errbuf != NULL && errlen != 0) snprintf(errbuf, errlen, "%s", why);
+	/* already said, perhaps with the core's last words after it (record_death) */
+	const bool said = h->context.dead && strncmp(h->death, why, strlen(why)) == 0;
+	h->context.dead = 1;
+	if (!said) {
+		snprintf(h->death, sizeof h->death, "%s", why);
+		mb_diag_banner("the guest died");
+		mb_diag("miniBox: %s\n", h->death);
+	}
+	return true;
+}
+
+/* After the guest's own mmap, mremap, mprotect, munmap or madvise: a
+ * refusal it caused (or one kept before) ends the guest there, in the call,
+ * with the same reason. Without it nothing would look until the next seal,
+ * epoch, plan, state size, delta, state or load, and with the state history
+ * off there may be none: the core would run on with a page it made
+ * read-only left writable, its own fault handler never run for it
+ * (2026-12-15). */
+static void die_if_protection_refused(mb_host *h) {
+	const mb_range r = mb_block_protect_refused(h->block);
+	if (r.size == 0) return;
+	char why[256];
+	protection_refused_reason(r, why, sizeof why);
+	mb_host_guest_death(&h->context, "%s", why);
+}
 
 bool mb_host_death(mb_host *h, char *out, size_t cap) {
 	const bool dead = h->context.dead != 0;
@@ -555,6 +623,7 @@ static uintptr_t MB_SYSV dispatch_inner(uintptr_t a1, uintptr_t a2, uintptr_t a3
 			 * knowable. mb_block_mmap has already said what the arena looked
 			 * like; this adds the caller. */
 			if (res < 0 && r.size > h->layout.mmap_arena.size) diag_guest_callers(h);
+			die_if_protection_refused(h);
 			return res < 0 ? serr((int)-res) : sok(res);
 		}
 		case NR_mremap: {
@@ -566,6 +635,7 @@ static uintptr_t MB_SYSV dispatch_inner(uintptr_t a1, uintptr_t a2, uintptr_t a3
 				if ((a4 & MREMAP_FIXED) != 0) return serr(EINVAL);
 				res = mb_block_mremap_maymove(h->block, r, a3, h->layout.mmap_arena, (a4 & MREMAP_MAYMOVE) != 0);
 			} else res = mb_block_mremap(h->block, r, a3, h->layout.mmap_arena);
+			die_if_protection_refused(h);
 			return res < 0 ? serr((int)-res) : sok(res);
 		}
 		/* mprotect, munmap and madvise round an unaligned length up to a page,
@@ -576,6 +646,7 @@ static uintptr_t MB_SYSV dispatch_inner(uintptr_t a1, uintptr_t a2, uintptr_t a3
 			if (a2 > UINTPTR_MAX - 0xFFF) return serr(EINVAL);
 			mb_range r = { a1, (a2 + 0xFFF) & ~(uintptr_t)0xFFF };
 			int res = mb_block_mprotect(h->block, r, prot);
+			die_if_protection_refused(h);
 			return res ? serr(-res) : sok(0);
 		}
 		case NR_munmap: {
@@ -583,11 +654,11 @@ static uintptr_t MB_SYSV dispatch_inner(uintptr_t a1, uintptr_t a2, uintptr_t a3
 			mb_range r = { a1, (a2 + 0xFFF) & ~(uintptr_t)0xFFF };
 			/* a thread freeing the stack it is standing on: hold it until it exits */
 			if (mb_threads_hold_stack_unmap(h->threads, r)) return sok(0);
-			int res = mb_block_munmap(h->block, r); return res ? serr(-res) : sok(0);
+			int res = mb_block_munmap(h->block, r); die_if_protection_refused(h); return res ? serr(-res) : sok(0);
 		}
 		case NR_madvise:
 			if (a3 == MADV_DONTNEED) { if (a2 > UINTPTR_MAX - 0xFFF) return serr(EINVAL);
-				mb_range r = { a1, (a2 + 0xFFF) & ~(uintptr_t)0xFFF }; int res = mb_block_madvise_dontneed(h->block, r); return res ? serr(-res) : sok(0); }
+				mb_range r = { a1, (a2 + 0xFFF) & ~(uintptr_t)0xFFF }; int res = mb_block_madvise_dontneed(h->block, r); die_if_protection_refused(h); return res ? serr(-res) : sok(0); }
 			return sok(0);
 		case NR_brk: {
 			mb_range arena = h->layout.sbrk; uintptr_t old = h->program_break, res;
@@ -1482,7 +1553,11 @@ int mb_host_seal(mb_host *h, char *errbuf, size_t errlen) {
 		return -1;
 	}
 	mb_elf_seal(h->elf, h->block);
-	if (mb_block_seal(h->block) != 0) { snprintf(errbuf, errlen, "seal failed"); return -1; }
+	if (mb_block_seal(h->block) != 0) {
+		if (!end_if_protection_refused(h, errbuf, errlen)) snprintf(errbuf, errlen, "seal failed");
+		if (!was_active) mb_host_deactivate(h);
+		return -1;
+	}
 	if (!was_active) mb_host_deactivate(h);
 	h->sealed = true;
 	return 0;
@@ -1571,7 +1646,10 @@ int mb_host_save_state(mb_host *h, mb_write_cb w, uintptr_t ud, char *errbuf, si
 	if (w_all(w, ud, "FileSystem", 10) || w_all(w, ud, "FileSystemEnd", 13)) goto done;
 	if (w_all(w, ud, &h->program_break, sizeof(h->program_break))) goto done;
 	if (w_all(w, ud, "ElfLoader", 9) || w_all(w, ud, mb_elf_hash(h->elf), 32)) goto done;
-	if (mb_block_save_state(h->block, w, ud) != 0) goto done;
+	if (mb_block_save_state(h->block, w, ud) != 0) {
+		if (end_if_protection_refused(h, errbuf, errlen)) { if (!was_active) mb_host_deactivate(h); return -1; }
+		goto done;
+	}
 	if (mb_threads_save(h->threads, &h->context, w, ud) != 0) goto done;
 	if (files_save(h, w, ud)) goto done;
 	if (w_all(w, ud, SAVE_END, sizeof(SAVE_END)-1)) goto done;
@@ -1651,6 +1729,7 @@ size_t mb_host_state_size(mb_host *h) {
 	if (host_state_surround(h) == 0) {
 		const size_t block = mb_block_state_size(h->block);
 		if (block != 0) total = h->plan_head_len + block + h->plan_tail_len;
+		else end_if_protection_refused(h, NULL, 0);   /* no state: why, if that is why */
 	}
 	if (!was_active) mb_host_deactivate(h);
 	return total;
@@ -1670,6 +1749,8 @@ size_t mb_host_state_plan(mb_host *h, uint8_t *dest, size_t size) {
 		const size_t block = data_at + mb_block_plan_count(h->block) * MB_PAGESIZE;
 		memcpy(dest + h->plan_head_len + block, h->plan_tail, h->plan_tail_len);
 		total = h->plan_head_len + block + h->plan_tail_len;
+	} else {
+		end_if_protection_refused(h, NULL, 0);
 	}
 	if (!was_active) mb_host_deactivate(h);
 	return total;
@@ -1711,6 +1792,8 @@ static void poison_half_loaded(mb_host *h, const char *why) {
 
 int mb_host_load_state(mb_host *h, mb_read_cb r, uintptr_t ud, char *errbuf, size_t errlen) {
 	if (!h->sealed) { snprintf(errbuf, errlen, "Not sealed!"); return -1; }
+	/* not onto a machine that may have missed a write: it stays dead */
+	if (end_if_protection_refused(h, errbuf, errlen)) return -1;
 	bool was_active = h->active; mb_host_activate(h);
 	/* A machine that died on another thread than the first is still "on" that
 	 * thread, and a thread set only loads onto a machine on its first. The load
@@ -1739,7 +1822,8 @@ int mb_host_load_state(mb_host *h, mb_read_cb r, uintptr_t ud, char *errbuf, siz
 	h->context.dead = 0;
 	h->death[0] = '\0';
 done:
-	if (rc != 0) poison_half_loaded(h, errbuf);
+	/* the load's own refreshes refused: that is the reason, not "half way" */
+	if (rc != 0 && !end_if_protection_refused(h, errbuf, errlen)) poison_half_loaded(h, errbuf);
 	if (!was_active) mb_host_deactivate(h);
 	return rc;
 }
@@ -1780,7 +1864,10 @@ int mb_host_epoch_begin(mb_host *h, char *errbuf, size_t errlen) {
 	if (!h->sealed) { snprintf(errbuf, errlen, "Not sealed!"); return -1; }
 	bool was_active = h->active; mb_host_activate(h);
 	int rc = -1;
-	if (mb_block_epoch_begin(h->block) != 0) { snprintf(errbuf, errlen, "epoch begin failed"); goto done; }
+	if (mb_block_epoch_begin(h->block) != 0) {
+		if (!end_if_protection_refused(h, errbuf, errlen)) snprintf(errbuf, errlen, "epoch begin failed");
+		goto done;
+	}
 	h->epoch_brk = h->program_break;
 	free(h->epoch_threads); h->epoch_threads = NULL; h->epoch_threads_len = 0;
 	{
@@ -1809,7 +1896,11 @@ int mb_host_delta_save(mb_host *h, bool forward, mb_write_cb w, uintptr_t ud, ch
 	if (w_all(w, ud, DELTA_START, sizeof(DELTA_START)-1)) goto done;
 	if (w_all(w, ud, &brk, sizeof(brk))) goto done;
 	if (w_all(w, ud, mb_elf_hash(h->elf), 32)) goto done;
-	if (mb_block_delta_save(h->block, forward, w, ud) != 0) { snprintf(errbuf, errlen, "memory delta failed"); goto done; }
+	if (mb_block_delta_save(h->block, forward, w, ud) != 0) {
+		if (end_if_protection_refused(h, errbuf, errlen)) { if (!was_active) mb_host_deactivate(h); return -1; }
+		snprintf(errbuf, errlen, "memory delta failed");
+		goto done;
+	}
 	if (forward) {
 		if (mb_threads_save(h->threads, &h->context, w, ud) != 0) goto done;
 		if (files_save(h, w, ud)) goto done;
@@ -1826,6 +1917,8 @@ done:
 
 int mb_host_delta_apply(mb_host *h, mb_read_cb r, uintptr_t ud, char *errbuf, size_t errlen) {
 	if (!h->sealed) { snprintf(errbuf, errlen, "Not sealed!"); return -1; }
+	/* as mb_host_load_state */
+	if (end_if_protection_refused(h, errbuf, errlen)) return -1;
 	bool was_active = h->active; mb_host_activate(h);
 	h->block->load_touched = false;   /* until the block says otherwise */
 	int rc = -1;
@@ -1844,7 +1937,8 @@ int mb_host_delta_apply(mb_host *h, mb_read_cb r, uintptr_t ud, char *errbuf, si
 	free(h->epoch_threads); h->epoch_threads = NULL; h->epoch_threads_len = 0;
 	rc = 0;
 done:
-	if (rc != 0) poison_half_loaded(h, errbuf);
+	/* the delta's own refreshes refused: that is the reason, not "half way" */
+	if (rc != 0 && !end_if_protection_refused(h, errbuf, errlen)) poison_half_loaded(h, errbuf);
 	if (!was_active) mb_host_deactivate(h);
 	return rc;
 }

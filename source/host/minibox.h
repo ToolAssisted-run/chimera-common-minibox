@@ -58,6 +58,9 @@ void wbx_get_callback_addr(mb_host *obj, mb_external_callback callback, uintptr_
  * (May 27, 2017) when never told. Before the core first runs; refused once
  * the machine is sealed, and for a start later than 2200-01-01. */
 void wbx_set_clock_start(mb_host *obj, uint64_t unix_seconds, mb_return *ret);
+/* Fails, and the machine is dead with the reason (wbx_get_death), when the
+ * OS refuses to make the guest's written pages read-only for the baseline
+ * (on Linux, usually past vm.max_map_count; 2026-12-15). */
 void wbx_seal(mb_host *obj, mb_return *ret);
 void wbx_mount_file(mb_host *obj, const char *name, mb_read_callback cb, uintptr_t userdata, bool writable, mb_return *ret);
 /* Mounts a file on the host's disk, read-only, WITHOUT reading it: the guest's
@@ -108,6 +111,9 @@ void wbx_load_state(mb_host *obj, mb_read_callback cb, uintptr_t userdata, mb_re
  * None of this is visible to the guest - it is host protection bookkeeping, the
  * same trick the baseline dirty tracking already plays - so the machine spec is
  * untouched and no movie is affected. */
+/* Fails, and the machine is dead with the reason, when the OS refuses to
+ * make a page in use read-only, now or at any time since (2026-12-15):
+ * from then on no epoch, delta, state or load of the machine is given. */
 void wbx_epoch_begin(mb_host *obj, mb_return *ret);
 void wbx_save_delta(mb_host *obj, bool forward, mb_write_callback cb, uintptr_t userdata, mb_return *ret);
 void wbx_load_delta(mb_host *obj, mb_read_callback cb, uintptr_t userdata, mb_return *ret);
@@ -173,12 +179,26 @@ void wbx_guest_range_ok(mb_host *obj, uintptr_t addr, uintptr_t len, bool write,
  * An error when the range is not the guest's memory, or the OS gives it no
  * memory (Windows, a block over 4 GiB, out of memory). */
 void wbx_guest_read_view(mb_host *obj, uintptr_t addr, uintptr_t len, mb_return *ret);
+/* The same bytes [addr, addr+len) COPIED into `dest` (len bytes), for a
+ * frontend that keeps no pointer: Lua, RAM Watch, any read that is over once
+ * the bytes are copied. Nothing is remembered and no memory is given to
+ * anything: on Windows a block over 4 GiB keeps no piece back from the OS for
+ * it, unlike a read view's pointer, which keeps the pieces under it
+ * (2026-12-15), and a page with no memory behind it reads as zeros. `dest`
+ * must be the caller's own memory, never the guest's: on such a block the
+ * copy writes it while holding the lock that tracks the guest's writes, so a
+ * dest in a tracked guest page would fault with that lock held and end the
+ * process. ret->data is len; an error when the range is not the guest's
+ * memory. */
+void wbx_guest_read_copy(mb_host *obj, uintptr_t addr, uintptr_t len, void *dest, mb_return *ret);
 void wbx_get_page_data(mb_host *obj, uintptr_t index, mb_return *ret);
 /* Whether the guest has died - aborted, halted, faulted, exited, or asked for
  * something the host does not provide - and why, as one line for a person.
  * ret->data is 1 for a dead machine and 0 for a live one; `out` receives the
  * reason (empty while alive), cut to `cap`. A dead machine returns 0 from
- * every call into it and runs nothing, until wbx_load_state revives it. */
+ * every call into it and runs nothing, until wbx_load_state revives it - except
+ * a machine ended by a refused protection change, which no load revives
+ * (MACHINE-SPEC, "A broken guest ends the machine"; 2026-12-15). */
 void wbx_get_death(mb_host *obj, char *out, uintptr_t cap, mb_return *ret);
 /* Stopping a guest that does not come back (2026-10-19). wbx_stop_from_here
  * names the calling thread as the one that will call into the guest (call it

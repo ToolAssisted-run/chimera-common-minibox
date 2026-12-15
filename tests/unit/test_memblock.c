@@ -674,6 +674,59 @@ static void test_read_view(void) {
 	mb_block_free(b);
 }
 
+/* The read copy (mb_block_read_copy, for reads that keep no pointer): the
+ * same bytes as the read view, a no-access page included, and refused where
+ * the view is. Broken on purpose: copying from the guest's own view instead
+ * of the mirror faults on the no-access page. */
+static void test_read_copy(void) {
+	mb_block *b = fresh(0x10000);
+	mb_range two = { b->addr.start, 0x2000 };
+	CHECK_EQ(mb_block_mmap_fixed(b, two, MB_PROT_RW, true), 0);
+	gp(b, 0x10)[0] = 0x5A;
+	gp(b, 0x1ff0)[0] = 0xA5;
+	mb_range second = { b->addr.start + 0x1000, 0x1000 };
+	CHECK_EQ(mb_block_mprotect(b, second, MB_PROT_NONE), 0);
+	static uint8_t out[0x3000];
+	memset(out, 0xee, sizeof out);
+	CHECK_EQ(mb_block_read_copy(b, b->addr.start + 0x8, 0x2000, out), 0);
+	CHECK_EQ(out[0x8], 0x5A);
+	CHECK_EQ(out[0x1ff0 - 0x8], 0xA5);      /* the no-access page, copied without a fault */
+	CHECK_EQ(out[0x1ff8], 0);               /* the free page after it reads zero */
+	CHECK_EQ(out[0x2000], 0xee);            /* and nothing past len is written */
+	CHECK_EQ(mb_block_read_copy(b, b->addr.start, 0, out), -EINVAL);
+	CHECK_EQ(mb_block_read_copy(b, b->addr.start - 0x1000, 0x10, out), -EINVAL);
+	CHECK_EQ(mb_block_read_copy(b, b->addr.start + 0xf000, 0x2000, out), -EINVAL);
+	CHECK_EQ(b->nread_views, 0);            /* a copy remembers nothing */
+	mb_block_free(b);
+}
+
+/* The list of read views stays merged (2026-12-15): a memory tool that reads
+ * page after page made one entry a page before, and every free walked them
+ * all. Runs here on every system; the list itself is only kept for a block
+ * of pieces (Windows). Broken on purpose: appending without merging leaves
+ * 1000 entries where 1 is expected. */
+static void test_read_views_merge(void) {
+	size_t (*views)[2] = NULL;
+	size_t n = 0;
+	for (size_t p = 0; p < 1000; p++) CHECK(mb_read_views_note(&views, &n, p, p + 1));
+	CHECK_EQ(n, 1);
+	CHECK(n == 1 && views[0][0] == 0 && views[0][1] == 1000);
+	CHECK(mb_read_views_note(&views, &n, 2000, 2001));   /* apart: its own */
+	CHECK_EQ(n, 2);
+	CHECK(mb_read_views_note(&views, &n, 10, 20));       /* inside: nothing new */
+	CHECK_EQ(n, 2);
+	CHECK(mb_read_views_note(&views, &n, 3000, 3010));
+	CHECK(mb_read_views_note(&views, &n, 999, 2000));    /* joins the first two */
+	CHECK_EQ(n, 2);
+	size_t joined = 0, apart = 0;
+	for (size_t v = 0; v < n; v++) {
+		if (views[v][0] == 0 && views[v][1] == 2001) joined++;
+		if (views[v][0] == 3000 && views[v][1] == 3010) apart++;
+	}
+	CHECK(joined == 1 && apart == 1);
+	free(views);
+}
+
 #ifdef _WIN32
 /* A lazy block's page with no memory behind it gets some in the mirror alone,
  * reads zero, and is still the guest's to commit: its first mapping commits
@@ -759,6 +812,61 @@ static void test_pieces_go_back(void) {
 	CHECK(!b->pages[3 * per].uncommitted);
 	CHECK(committed_at(b->mirror.start + 3 * piece));
 
+	/* reading a piece through a copy keeps nothing: the third piece, copied
+	 * whole and then freed (its first half is already), goes back
+	 * (2026-12-15) */
+	uint8_t *copy = (uint8_t *)malloc(piece);
+	CHECK(copy != NULL);
+	if (copy != NULL) {
+		mb_range third = { b->addr.start + 2 * piece, piece };
+		mb_range rest = { b->addr.start + 2 * piece + piece / 2, piece / 2 };
+		CHECK_EQ(mb_block_read_copy(b, third.start, piece, copy), 0);
+		CHECK_EQ(copy[0], 0);                        /* the half freed above */
+		CHECK_EQ(copy[piece / 2], 0x5a);             /* the half still mapped */
+		const size_t views_before = b->nread_views;
+		CHECK_EQ(mb_block_munmap(b, rest), 0);
+		CHECK(b->pages[2 * per].uncommitted);
+		CHECK(!committed_at(b->mirror.start + 2 * piece));
+		/* copied again, given back: zeros, and still given back */
+		memset(copy, 0xee, piece);
+		CHECK_EQ(mb_block_read_copy(b, third.start, piece, copy), 0);
+		CHECK_EQ(copy[0], 0);
+		CHECK_EQ(copy[piece - 1], 0);
+		CHECK(b->pages[2 * per].uncommitted);
+		CHECK(!committed_at(b->mirror.start + 2 * piece));
+		CHECK_EQ(b->nread_views, views_before);
+		/* across the border of a piece with memory (the first) and one given
+		 * back (the second), from an odd address inside a page: the first
+		 * piece's bytes, then zeros, and the second piece stays given back */
+		for (int k = 0; k < 16; k++) gp(b, piece - 0x10)[k] = (uint8_t)(k + 1);
+		memset(copy, 0xee, 0x40);
+		CHECK_EQ(mb_block_read_copy(b, b->addr.start + piece - 0xf, 0x20, copy), 0);
+		CHECK_EQ(copy[0], 2);
+		CHECK_EQ(copy[14], 16);
+		CHECK_EQ(copy[15], 0);
+		CHECK_EQ(copy[31], 0);
+		CHECK_EQ(copy[32], 0xee);                    /* nothing past the length */
+		CHECK(b->pages[per].uncommitted);
+		CHECK(!committed_at(b->mirror.start + piece));
+		/* pages never touched, in a piece never made (the fifth): zeros, and
+		 * the piece is still not made */
+		const size_t fifth = 4 * per + 3;
+		CHECK(b->pages[fifth].uncommitted);
+		memset(copy, 0xee, 0x2000);
+		CHECK_EQ(mb_block_read_copy(b, b->addr.start + 4 * piece + 0x3001, 0x1fff, copy), 0);
+		CHECK_EQ(copy[0], 0);
+		CHECK_EQ(copy[0x1ffe], 0);
+		CHECK_EQ(copy[0x1fff], 0xee);
+		CHECK(b->pages[fifth].uncommitted);
+		CHECK(!committed_at(b->mirror.start + 4 * piece + 0x3000));
+		CHECK_EQ(b->nread_views, views_before);
+		free(copy);
+	}
+	/* read views of the fourth piece, page after page: one entry */
+	for (uintptr_t off = 0; off < 1000 * 0x1000; off += 0x1000)
+		CHECK(mb_block_read_view(b, b->addr.start + 3 * piece + off, 0x10) != NULL);
+	CHECK_EQ(b->nread_views, 1);
+
 	/* mapped again, it is backed again, empty */
 	CHECK_EQ(mb_block_mmap_fixed(b, second, MB_PROT_RW, true), 0);
 	CHECK_EQ(gp(b, piece + 0x2000)[0], 0);
@@ -793,6 +901,8 @@ static void run_all(void) {
 	RUN(test_page_info_encoding);
 	RUN(test_write_with_sp_in_a_declared_stack);
 	RUN(test_read_view);
+	RUN(test_read_copy);
+	RUN(test_read_views_merge);
 #ifdef _WIN32
 	/* Real Windows only. Wine reimplements Win32 and will not commit pages
 	 * inside a reserved section's view: the retry these two make at fault

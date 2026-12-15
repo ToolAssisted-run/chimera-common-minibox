@@ -297,6 +297,21 @@ ECL_EXPORT uint64_t FpuAfterCallback(void) { if (g_log_cb) g_log_cb(0); return f
 static volatile uint32_t g_clean_page[1024] __attribute__((aligned(4096)));
 ECL_EXPORT uint32_t WriteCleanPage(void) { return ++g_clean_page[0]; }
 
+/* The core's own change of pages it wrote to read-only (2026-12-15): 64 KiB
+ * on a 64 KiB boundary, so that it is whole host pages on any host, mapped
+ * and written by the first call, made read-only by the second; 1 when the
+ * mprotect answered 0. A refusal of the second must end the machine in the
+ * call, before anything else asks. */
+static uint8_t *g_protect_area;
+ECL_EXPORT uint64_t MapAreaToProtect(void) {
+	uint8_t *p = mmap(0, 0x20000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (p == MAP_FAILED) return 0;
+	g_protect_area = (uint8_t *)(((uintptr_t)p + 0xFFFF) & ~(uintptr_t)0xFFFF);
+	for (int o = 0; o < 0x10000; o += 4096) g_protect_area[o] = 1;
+	return (uint64_t)(uintptr_t)g_protect_area;
+}
+ECL_EXPORT uint32_t ProtectAreaReadOnly(void) { return mprotect(g_protect_area, 0x10000, PROT_READ) == 0; }
+
 /* System calls handed a pointer into memory the guest gave back: each answers
  * EFAULT, as on Linux, and the machine lives on. Before 2026-10-18 the host
  * followed most of them and the process died. 0 when right; a bit per call. */
