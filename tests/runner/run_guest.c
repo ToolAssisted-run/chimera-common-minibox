@@ -1265,11 +1265,19 @@ static void guest_deaths_are_survived(const char *path) {
 		wbx_get_death(h, why, sizeof why, &r);
 		printf("run_guest: a hold refused -> dead=%llu: %s\n", (unsigned long long)r.data, why);
 		CHECK(r.data == 1 && strstr(why, "refused a memory protection change") != NULL
-		      && strstr(why, "vm.max_map_count") != NULL);
+		      && strstr(why, "sudo sysctl -w vm.max_map_count=1048576") != NULL);
 		membuf after = {0};
 		wbx_save_state(h, mem_write, (uintptr_t)&after, &r);
 		CHECK(strstr(r.error_message, "refused a memory protection change") != NULL);
 		free(after.buf);
+		/* nor does a state bring it back: the load is refused, and the
+		 * machine stays dead with the same reason */
+		state.pos = 0;
+		wbx_load_state(h, mem_read, (uintptr_t)&state, &r);
+		printf("run_guest: a state loaded after it -> %s\n", r.error_message[0] ? (const char *)r.error_message : "LOADED");
+		CHECK(strstr(r.error_message, "refused a memory protection change") != NULL);
+		wbx_get_death(h, why, sizeof why, &r);
+		CHECK(r.data == 1 && strstr(why, "refused a memory protection change") != NULL);
 		wbx_activate_host(h, &r);
 	}
 #endif

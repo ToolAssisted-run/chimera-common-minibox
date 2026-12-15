@@ -58,6 +58,9 @@ void wbx_get_callback_addr(mb_host *obj, mb_external_callback callback, uintptr_
  * (May 27, 2017) when never told. Before the core first runs; refused once
  * the machine is sealed, and for a start later than 2200-01-01. */
 void wbx_set_clock_start(mb_host *obj, uint64_t unix_seconds, mb_return *ret);
+/* Fails, and the machine is dead with the reason (wbx_get_death), when the
+ * OS refuses to make the guest's written pages read-only for the baseline
+ * (on Linux, usually past vm.max_map_count; 2026-12-15). */
 void wbx_seal(mb_host *obj, mb_return *ret);
 void wbx_mount_file(mb_host *obj, const char *name, mb_read_callback cb, uintptr_t userdata, bool writable, mb_return *ret);
 /* Mounts a file on the host's disk, read-only, WITHOUT reading it: the guest's
@@ -108,6 +111,9 @@ void wbx_load_state(mb_host *obj, mb_read_callback cb, uintptr_t userdata, mb_re
  * None of this is visible to the guest - it is host protection bookkeeping, the
  * same trick the baseline dirty tracking already plays - so the machine spec is
  * untouched and no movie is affected. */
+/* Fails, and the machine is dead with the reason, when the OS refuses to
+ * make a page in use read-only, now or at any time since (2026-12-15):
+ * from then on no epoch, delta, state or load of the machine is given. */
 void wbx_epoch_begin(mb_host *obj, mb_return *ret);
 void wbx_save_delta(mb_host *obj, bool forward, mb_write_callback cb, uintptr_t userdata, mb_return *ret);
 void wbx_load_delta(mb_host *obj, mb_read_callback cb, uintptr_t userdata, mb_return *ret);

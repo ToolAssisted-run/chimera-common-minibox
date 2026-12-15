@@ -366,23 +366,28 @@ uint64_t mb_host_activity(mb_host *h) { return mb_work(&h->context); }
 
 void mb_host_count_work_from(mb_host *h, const uint64_t *counter) { h->context.extra_work = counter; }
 
-/* The OS refused to make pages read-only that the guest may write, so their
- * writes may go unseen and no state or delta of this machine can be trusted
- * (memblock.c, protect_refused). The machine ends with the reason, as when
- * the fault handler is refused (owner's rule of 2026-10-18, a broken core
- * ends its machine; for holds, 2026-12-15). True when that is so, with the
- * reason in errbuf too. */
+/* The OS refused to make pages read-only that are in use, so their writes
+ * may go unseen and no state or delta of this machine can be trusted, nor a
+ * state loaded onto it (memblock.c, protect_refused). The machine ends with
+ * the reason, as when the fault handler is refused (owner's rule of
+ * 2026-10-18, a broken core ends its machine; for these, 2026-12-15), and
+ * stays dead: no load brings it back, and the reason given is this one
+ * whatever ended it first. The reason says what to do, and fits in the
+ * 256 bytes of an error and the 512 of a death. True when that is so, with
+ * the reason in errbuf too. */
 static bool end_if_protection_refused(mb_host *h, char *errbuf, size_t errlen) {
 	const mb_range r = mb_block_protect_refused(h->block);
 	if (r.size == 0) return false;
-	char why[sizeof h->death];
+	char why[256];
 	snprintf(why, sizeof why,
 	         "the system refused a memory protection change that tracking the core's writes needed"
-	         " (%zu pages at %p; on Linux, usually the limit on memory maps, vm.max_map_count)",
+	         " (%zu pages at %p). On Linux, raise the limit on memory maps"
+	         " (sudo sysctl -w vm.max_map_count=1048576) and open the project again",
 	         (size_t)(r.size >> MB_PAGESHIFT), (void *)r.start);
 	if (errbuf != NULL && errlen != 0) snprintf(errbuf, errlen, "%s", why);
-	if (!h->context.dead) {
-		h->context.dead = 1;
+	const bool said = h->context.dead && strcmp(h->death, why) == 0;
+	h->context.dead = 1;
+	if (!said) {
 		snprintf(h->death, sizeof h->death, "%s", why);
 		mb_diag_banner("the guest died");
 		mb_diag("miniBox: %s\n", h->death);
@@ -1682,6 +1687,7 @@ size_t mb_host_state_size(mb_host *h) {
 	if (host_state_surround(h) == 0) {
 		const size_t block = mb_block_state_size(h->block);
 		if (block != 0) total = h->plan_head_len + block + h->plan_tail_len;
+		else end_if_protection_refused(h, NULL, 0);   /* no state: why, if that is why */
 	}
 	if (!was_active) mb_host_deactivate(h);
 	return total;
@@ -1744,6 +1750,8 @@ static void poison_half_loaded(mb_host *h, const char *why) {
 
 int mb_host_load_state(mb_host *h, mb_read_cb r, uintptr_t ud, char *errbuf, size_t errlen) {
 	if (!h->sealed) { snprintf(errbuf, errlen, "Not sealed!"); return -1; }
+	/* not onto a machine that may have missed a write: it stays dead */
+	if (end_if_protection_refused(h, errbuf, errlen)) return -1;
 	bool was_active = h->active; mb_host_activate(h);
 	/* A machine that died on another thread than the first is still "on" that
 	 * thread, and a thread set only loads onto a machine on its first. The load
@@ -1772,7 +1780,8 @@ int mb_host_load_state(mb_host *h, mb_read_cb r, uintptr_t ud, char *errbuf, siz
 	h->context.dead = 0;
 	h->death[0] = '\0';
 done:
-	if (rc != 0) poison_half_loaded(h, errbuf);
+	/* the load's own refreshes refused: that is the reason, not "half way" */
+	if (rc != 0 && !end_if_protection_refused(h, errbuf, errlen)) poison_half_loaded(h, errbuf);
 	if (!was_active) mb_host_deactivate(h);
 	return rc;
 }
@@ -1866,6 +1875,8 @@ done:
 
 int mb_host_delta_apply(mb_host *h, mb_read_cb r, uintptr_t ud, char *errbuf, size_t errlen) {
 	if (!h->sealed) { snprintf(errbuf, errlen, "Not sealed!"); return -1; }
+	/* as mb_host_load_state */
+	if (end_if_protection_refused(h, errbuf, errlen)) return -1;
 	bool was_active = h->active; mb_host_activate(h);
 	h->block->load_touched = false;   /* until the block says otherwise */
 	int rc = -1;
@@ -1884,7 +1895,8 @@ int mb_host_delta_apply(mb_host *h, mb_read_cb r, uintptr_t ud, char *errbuf, si
 	free(h->epoch_threads); h->epoch_threads = NULL; h->epoch_threads_len = 0;
 	rc = 0;
 done:
-	if (rc != 0) poison_half_loaded(h, errbuf);
+	/* the delta's own refreshes refused: that is the reason, not "half way" */
+	if (rc != 0 && !end_if_protection_refused(h, errbuf, errlen)) poison_half_loaded(h, errbuf);
 	if (!was_active) mb_host_deactivate(h);
 	return rc;
 }

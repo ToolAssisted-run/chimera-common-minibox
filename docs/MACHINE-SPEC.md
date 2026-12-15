@@ -192,7 +192,8 @@ A one-shot operation after core init, before any savestate. Steps, in order:
 3. Memory block seal: for every dirty non-invisible page, clear dirty and set
    its snapshot to None (the live image becomes the baseline; on Windows an
    RWStack page instead keeps a snapshot and stays dirty). Refresh protections (now
-   all writable pages are mapped R/RX). Compute the block hash: SHA-256 of the
+   all writable pages are mapped R/RX; when the OS refuses that, the seal
+   fails, section "A broken guest ends the machine"). Compute the block hash: SHA-256 of the
    block address range followed by, per page, a tag byte 1 (None), 2
    (ZeroFilled), or the 4096 snapshot bytes (Data). Mark sealed.
 
@@ -695,16 +696,25 @@ can do to the process that hosts it.
   checked for the bytes it will actually write.
 - The OS refusing a protection change a tracked write needs (on Linux,
   vm.max_map_count) is the guest's death with that reason.
-- So is the OS refusing the other way (2026-12-15): making read-only again a
-  page the guest may write, so that its next write is seen - the seal's
-  baseline, a frame's epoch, a planned state. The page may have stayed
-  writable (and Linux may change part of a range and not the rest), so a
-  write to it could be missed by every state and delta after. The seal then
-  fails, which refuses the machine as it opens; an epoch, a planned state,
-  a delta or a state fails, and the machine is dead with the reason
-  (wbx_get_death). It stays so in that process: a loaded state does not
-  make the pages' protection known again, so the next of those calls ends
-  it once more.
+- So is the OS refusing the other way (2026-12-15): a change to a protection
+  that is not writable, of a page in use (not free, with memory behind it) -
+  making read-only again a page the guest may write so that its next write
+  is seen (the seal's baseline, a frame's epoch, a planned state, a load
+  holding again the pages it made clean), or the guest's own mprotect to
+  read-only or no access. The page may have stayed writable (and Linux may
+  change part of a range and not the rest), so a write to it could be missed
+  by every state and delta after, and by the guest's own fault handler. The
+  first such refusal is kept. The seal then fails, which refuses the machine
+  as it opens; from then on an epoch, a planned state (which then asks for
+  no room: the state size is 0), a delta, a state, a state load and a delta
+  applied all fail - a load before it touches memory - and the machine is
+  dead with the reason (wbx_get_death), which says how to raise the limit on
+  Linux. It stays dead in that process: no load brings it back, since the
+  pages' protection is not known again, and the reason stays this one. A
+  load whose own refreshes were refused fails with this reason, not as a
+  load that stopped half way. A refused change TO a writable protection is
+  not kept: the page stays read-only, its write faults, and the fault
+  handler ends the machine if that is refused too (above).
 - A load that fails after it replaced memory poisons the machine (section 6).
 - A breakpoint instruction in guest code (int3 on x86-64, brk on aarch64) is
   the guest's death, "the core stopped at a breakpoint at <address>", with the
