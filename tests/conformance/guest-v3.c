@@ -36,6 +36,12 @@ static uint64_t vnow(void) { struct timespec ts; raw_clock(&ts); return (uint64_
 
 /* The second the clock reads, whatever start the host gave it (chimera#366). */
 ECL_EXPORT uint64_t V3ClockSeconds(void) { struct timespec ts; raw_clock(&ts); return (uint64_t)ts.tv_sec; }
+/* The second the clock read while the guest started, in a static constructor,
+ * as a game's start-up code may (2026-12-15): the start the host was made
+ * with, not one told to it afterwards. */
+static uint64_t g_clock_at_start;
+__attribute__((constructor)) static void clock_at_start(void) { struct timespec ts; raw_clock(&ts); g_clock_at_start = (uint64_t)ts.tv_sec; }
+ECL_EXPORT uint64_t V3ClockSecondsAtStart(void) { return g_clock_at_start; }
 
 /* An absolute sleep to 1 ms past now, on whatever start the clock has: it
  * wakes 1 ms later (and the reads' ticks), not a lifetime later. */

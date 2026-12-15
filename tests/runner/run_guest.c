@@ -266,7 +266,9 @@ static mb_host *make_host(const char *path, uint32_t seed) {
 
 /* A v3 host: seed readonly plus a writable scratch file for the O_TRUNC case */
 static void seal_and_activate(mb_host *h);
-static mb_host *make_v3_host(const char *path) {
+/* a v3 host made with options (NULL: wbx_create_host's own way); the
+ * error, if it was refused, in *refused and NULL back */
+static mb_host *make_v3_host_with(const char *path, const mb_host_options *options, mb_return *refused) {
 	FILE *f = fopen(path, "rb");
 	if (!f) { fprintf(stderr, "cannot open %s\n", path); exit(1); }
 	mb_memory_layout_template layout = {
@@ -275,8 +277,12 @@ static mb_host *make_v3_host(const char *path) {
 	};
 	freader fr = { f };
 	mb_return r;
-	wbx_create_host(&layout, "guest-v3.wbx", file_read, (uintptr_t)&fr, &r);
+	if (options != NULL)
+		wbx_create_host_with(&layout, "guest-v3.wbx", file_read, (uintptr_t)&fr, options, &r);
+	else
+		wbx_create_host(&layout, "guest-v3.wbx", file_read, (uintptr_t)&fr, &r);
 	fclose(f);
+	if (r.error_message[0] && refused != NULL) { *refused = r; return NULL; }
 	if (r.error_message[0]) { fprintf(stderr, "create_host: %s\n", r.error_message); exit(1); }
 	mb_host *h = (mb_host *)r.data;
 	uint32_t seed = 0xABCD;
@@ -288,6 +294,20 @@ static mb_host *make_v3_host(const char *path) {
 	wbx_mount_file(h, "scratch", mem_reader, (uintptr_t)&sr, true, &r);
 	CHECK(!r.error_message[0]);
 	return h;
+}
+static mb_host *make_v3_host(const char *path) { return make_v3_host_with(path, NULL, NULL); }
+/* whether a v3 host with these options is refused, saying `words` */
+static bool v3_host_refused(const char *path, const mb_host_options *options, const char *words) {
+	mb_return why;
+	memset(&why, 0, sizeof why);
+	mb_host *h = make_v3_host_with(path, options, &why);
+	if (h != NULL) {
+		mb_return r;
+		wbx_destroy_host(h, &r);   /* made inactive, as every host is made */
+		return false;
+	}
+	printf("refused: %s\n", why.error_message);
+	return strstr((const char *)why.error_message, words) != NULL;
 }
 
 /* Spec v3 end to end: a guest declaring __wbx_machine_spec = 3. Fresh host
@@ -650,10 +670,56 @@ static int v3_flow(const char *guest, bool kit0) {
 	CHECK(((u64_fn)proc(h2, "V3ClockSeconds"))() == 1893553445ull);
 	const uint64_t slept = ((u64_fn)proc(h2, "V3AbsoluteSleepOneMs"))();
 	CHECK(slept >= 1000000ull && slept < 1100000ull);
+	/* told after the machine was made, the start-up code had already read
+	 * the clock as it was: why a frontend gives the start at creation */
+	CHECK(((u64_fn)proc(h2, "V3ClockSecondsAtStart"))() == 1495889068ull);
 	wbx_deactivate_host(h2, &r);
 	wbx_set_clock_start(h2, 1495889068ull, &r);
 	CHECK(r.error_message[0] != 0);
 	wbx_destroy_host(h2, &r);
+
+	/* Made with the start (wbx_create_host_with, 2026-12-15): the guest's
+	 * static constructor reads it too, and so does everything after. Options
+	 * this host cannot keep are refused before anything is made. */
+	STAGE("v3 a host made with another start for the clock");
+	{
+		mb_host_options o;
+		memset(&o, 0, sizeof o);
+		o.size = sizeof o;
+		o.flags = MB_HOST_CLOCK_START;
+		o.clock_start = 1893553445ull;
+		mb_host *h3 = make_v3_host_with(guest, &o, NULL);
+		wbx_activate_host(h3, &r);
+		const uint64_t atStart = ((u64_fn)proc(h3, "V3ClockSecondsAtStart"))();
+		printf("made with 1893553445 -> its start-up code read %llu (expect 1893553445)\n", (unsigned long long)atStart);
+		CHECK(atStart == 1893553445ull);
+		CHECK(((init_fn)proc(h3, "Init"))() == 1);
+		seal_and_activate(h3);
+		CHECK(((u64_fn)proc(h3, "V3ClockSeconds"))() == 1893553445ull);
+		wbx_deactivate_host(h3, &r);
+		wbx_destroy_host(h3, &r);
+
+		/* no flag: the sandbox's own start, whatever clock_start holds */
+		o.flags = 0;
+		mb_host *h4 = make_v3_host_with(guest, &o, NULL);
+		wbx_activate_host(h4, &r);
+		CHECK(((u64_fn)proc(h4, "V3ClockSecondsAtStart"))() == 1495889068ull);
+		wbx_deactivate_host(h4, &r);
+		wbx_destroy_host(h4, &r);
+
+		/* refused, each for its own reason: past 2200, a flag unknown, a size
+		 * too short for the start. A host made by mistake is destroyed, so
+		 * the next case is not refused only because its memory is taken. */
+		o.flags = MB_HOST_CLOCK_START;
+		o.clock_start = 7258118401ull;
+		CHECK(v3_host_refused(guest, &o, "2200"));
+		o.clock_start = 1893553445ull;
+		o.flags = MB_HOST_CLOCK_START | 0x80u;
+		CHECK(v3_host_refused(guest, &o, "does not know"));
+		o.flags = MB_HOST_CLOCK_START;
+		o.size = 8;
+		CHECK(v3_host_refused(guest, &o, "do not hold"));
+	}
 	return fails != 0;
 }
 

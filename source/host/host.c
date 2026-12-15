@@ -1198,8 +1198,21 @@ int mb_layout_of(const uint8_t *image, size_t image_len, const mb_layout_templat
 	return 0;
 }
 
+mb_host *mb_host_new_with(const uint8_t *image, size_t image_len, const char *module_name,
+                          const mb_memory_layout_template *tpl, uint64_t clock_start_ns,
+                          char *errbuf, size_t errlen);
 mb_host *mb_host_new(const uint8_t *image, size_t image_len, const char *module_name,
                      const mb_memory_layout_template *tpl, char *errbuf, size_t errlen) {
+	return mb_host_new_with(image, image_len, module_name, tpl, MB_V3_BASE_NS, errbuf, errlen);
+}
+
+/* The same, with the second the machine's clock starts at, in ns past 1970:
+ * set before _start runs, so the core's start-up code reads it too, as the
+ * owner's decision of 2026-10-24 (chimera#366) promised and the late
+ * mb_host_set_clock_start could not keep (2026-12-15). */
+mb_host *mb_host_new_with(const uint8_t *image, size_t image_len, const char *module_name,
+                          const mb_memory_layout_template *tpl, uint64_t clock_start_ns,
+                          char *errbuf, size_t errlen) {
 	/* (the image is the caller's: nothing here keeps a copy of it - one used
 	 * to be kept for the whole session and never read, 100 to 330 MB on the
 	 * big cores) */
@@ -1339,7 +1352,7 @@ mb_host *mb_host_new(const uint8_t *image, size_t image_len, const char *module_
 	  /* the guest kit's revision, read the same way (emulibc.c); none is 0 */
 	  uintptr_t kit_addr = mb_elf_proc_addr(h->elf, "__wbx_kit_revision");
 	  h->kit_revision = 0;
-	  h->clock_start_ns = MB_V3_BASE_NS;
+	  h->clock_start_ns = clock_start_ns;
 	  if (kit_addr) {
 		if (!guest_owns(h, kit_addr, 4)) { snprintf(errbuf, errlen, "guest's __wbx_kit_revision points outside its memory"); return host_new_unwind(h); }
 		memcpy(&h->kit_revision, (const void *)kit_addr, 4);
@@ -1533,9 +1546,11 @@ int mb_host_callback_addr(mb_host *h, mb_external_callback cb, uintptr_t slot, u
 
 /* The second the machine's clock starts at (owner, 2026-10-24, chimera#366):
  * May 27, 2017 unless told otherwise, the same for every run, so a movie
- * replays; a project may choose another to give a game other luck. Told
- * before the core first runs, and never after the machine is sealed: a state
- * does not carry it, so a machine taken back to a state must already have it. */
+ * replays; a project may choose another to give a game other luck. Never
+ * after the machine is sealed: a state does not carry it, so a machine taken
+ * back to a state must already have it. Told here, it comes after the core's
+ * start-up code has run and read the clock as it was; mb_host_new_with takes
+ * it before (2026-12-15). */
 int mb_host_set_clock_start(mb_host *h, uint64_t unix_seconds, char *errbuf, size_t errlen) {
 	if (h->sealed) { snprintf(errbuf, errlen, "the clock's start is set before the machine is sealed"); return -1; }
 	if (unix_seconds > MB_CLOCK_START_MAX_SEC) { snprintf(errbuf, errlen, "the clock cannot start later than 2200-01-01"); return -1; }
@@ -1639,9 +1654,10 @@ int mb_host_save_state(mb_host *h, mb_write_cb w, uintptr_t ud, char *errbuf, si
 	if (!h->sealed) { snprintf(errbuf, errlen, "Not sealed!"); return -1; }
 	bool was_active = h->active; mb_host_activate(h);
 	int rc = -1;
-	/* Phase 1 FS is fixed (mounted files only, no per-file dynamic state churn):
-	 * the memory block carries all mutable machine state. FS/thread records are
-	 * placeholders matching the format's magic framing. */
+	/* The "FileSystem" record is empty, kept for the format's framing: no
+	 * file's bytes or hash is in a state (MACHINE-SPEC section 8, file-set
+	 * rules). The memory block, the thread set (mb_threads_save) and the open
+	 * descriptors (files_save, near the end) are the machine's state. */
 	if (w_all(w, ud, SAVE_START, sizeof(SAVE_START)-1)) goto done;
 	if (w_all(w, ud, "FileSystem", 10) || w_all(w, ud, "FileSystemEnd", 13)) goto done;
 	if (w_all(w, ud, &h->program_break, sizeof(h->program_break))) goto done;

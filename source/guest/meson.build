@@ -13,10 +13,12 @@
 #                '-o', '@OUTPUT@', '@INPUT@',
 #                minibox.get_variable('waterbox_emulibc_obj'), '-lgcc' ])
 #
-# On aarch64 a linked guest is finished by wbx-tp-rewrite.py, which points its
-# thread-pointer reads at the machine's slot (MACHINE-SPEC, "aarch64"); put
+# A linked guest is finished by wbx-tp-rewrite.py. On aarch64 it points
+# thread-pointer reads at the machine's slot (MACHINE-SPEC, "aarch64") and
+# strips hint-space pointer signing; on x86-64 with thread locals it writes
+# .wbx_fs_sites so Intel Macs can patch them at load. Put
 # minibox.get_variable('waterbox_guest_link') in front of the link command to
-# have it done (it links, then rewrites the -o; on x86-64 it only links).
+# have it done (it links, then runs wbx-tp-rewrite.py on the -o).
 #
 # A generated cross-file (waterbox-guest.ini) is also emitted for consumers that
 # prefer building the guest as a separate cross-compiled meson project.
@@ -48,7 +50,8 @@ waterbox_guest_ldflags = [
 ]
 # Every guest link goes through this: the link, then wbx-tp-rewrite.py on its
 # output (an aarch64 guest reads its thread pointer from the machine's slot,
-# not TPIDR_EL0; x86-64 has nothing to rewrite).
+# not TPIDR_EL0; an x86-64 guest with PT_TLS gains .wbx_fs_sites for Intel
+# Macs).
 waterbox_tp_rewrite = files('wbx-tp-rewrite.py')
 waterbox_guest_link = [find_program('python3'), waterbox_tp_rewrite, '--']
 

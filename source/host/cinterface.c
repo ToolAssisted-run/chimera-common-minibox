@@ -3,6 +3,7 @@
  * consumer, so the same C# layer drives this host or the Rust one. */
 #include "minibox.h"
 #include "minibox_internal.h"
+#include "minibox_threads.h"   /* the clock's default start and its limit */
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -11,6 +12,9 @@
 /* host.c */
 mb_host *mb_host_new(const uint8_t *image, size_t image_len, const char *module_name,
                      const mb_memory_layout_template *tpl, char *errbuf, size_t errlen);
+mb_host *mb_host_new_with(const uint8_t *image, size_t image_len, const char *module_name,
+                          const mb_memory_layout_template *tpl, uint64_t clock_start_ns,
+                          char *errbuf, size_t errlen);
 void      mb_host_destroy(mb_host *h);
 void      mb_host_activate(mb_host *h);
 void      mb_host_deactivate(mb_host *h);
@@ -85,6 +89,35 @@ void wbx_create_host(const mb_memory_layout_template *layout, const char *module
 	mb_host *h = mb_host_new(image, len, module_name ? module_name : "guest", layout, e, sizeof(e));
 	free(image);
 	if (!h) { err(ret, e[0] ? e : "wbx_create_host failed"); return; }
+	ok(ret, (uintptr_t)h);
+}
+
+void wbx_create_host_with(const mb_memory_layout_template *layout, const char *module_name,
+                          mb_read_callback cb, uintptr_t userdata, const mb_host_options *options,
+                          mb_return *ret) {
+	/* the options first: a machine this host cannot make as asked is not
+	 * made, and its image is not even read */
+	uint64_t clock_start_ns = MB_V3_BASE_NS;
+	if (options != NULL) {
+		mb_host_options o;
+		memset(&o, 0, sizeof o);
+		const size_t known = options->size < sizeof o ? options->size : sizeof o;
+		if (known < offsetof(mb_host_options, flags) + sizeof o.flags) { err(ret, "the machine's options are too short to read"); return; }
+		memcpy(&o, options, known);
+		if (o.flags & ~MB_HOST_CLOCK_START) { err(ret, "the machine's options ask for something this miniBox does not know"); return; }
+		if (o.flags & MB_HOST_CLOCK_START) {
+			if (known < offsetof(mb_host_options, clock_start) + sizeof o.clock_start) { err(ret, "the machine's options name a clock start they do not hold"); return; }
+			if (o.clock_start > MB_CLOCK_START_MAX_SEC) { err(ret, "the clock cannot start later than 2200-01-01"); return; }
+			clock_start_ns = o.clock_start * 1000000000ull;
+		}
+	}
+	size_t len = 0;
+	uint8_t *image = read_all(cb, userdata, &len);
+	if (!image) { err(ret, "failed to read guest image (or out of memory)"); return; }
+	char e[256]; e[0] = 0;
+	mb_host *h = mb_host_new_with(image, len, module_name ? module_name : "guest", layout, clock_start_ns, e, sizeof(e));
+	free(image);
+	if (!h) { err(ret, e[0] ? e : "wbx_create_host_with failed"); return; }
 	ok(ret, (uintptr_t)h);
 }
 

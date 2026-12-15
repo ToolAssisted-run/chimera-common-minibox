@@ -43,6 +43,26 @@ typedef struct mb_host mb_host;
 
 void wbx_create_host(const mb_memory_layout_template *layout, const char *module_name,
                      mb_read_callback cb, uintptr_t userdata, mb_return *ret);
+/* What a machine is made with, beyond wbx_create_host's (2026-12-15). `size`
+ * is sizeof(mb_host_options) as the caller was built: a field past it is not
+ * read and keeps its default, so fields can be added later without another
+ * create call. `flags` says which fields are given. */
+typedef struct mb_host_options {
+	uint32_t size;
+	uint32_t flags;
+	/* MB_HOST_CLOCK_START: the second (since 1970, UTC) the machine's clock
+	 * starts at, up to 2200-01-01; without it 1495889068 (May 27, 2017). The
+	 * core's start-up code (_start, its static constructors) reads it already,
+	 * which wbx_set_clock_start, told after the machine is made, cannot do. */
+	uint64_t clock_start;
+} mb_host_options;
+#define MB_HOST_CLOCK_START 1u
+/* wbx_create_host, with options (NULL: none). Refused, before anything is
+ * made, for options this host cannot keep: an unknown flag, or a start later
+ * than 2200-01-01. */
+void wbx_create_host_with(const mb_memory_layout_template *layout, const char *module_name,
+                          mb_read_callback cb, uintptr_t userdata, const mb_host_options *options,
+                          mb_return *ret);
 void wbx_destroy_host(mb_host *obj, mb_return *ret);
 void wbx_activate_host(mb_host *obj, mb_return *ret);
 void wbx_deactivate_host(mb_host *obj, mb_return *ret);
@@ -55,8 +75,10 @@ void wbx_get_proc_addr_raw(mb_host *obj, const char *name, mb_return *ret);
  * shadow-space spill. */
 void wbx_get_callback_addr(mb_host *obj, mb_external_callback callback, uintptr_t slot, mb_return *ret);
 /* The second (since 1970, UTC) the machine's clock starts at; 1495889068
- * (May 27, 2017) when never told. Before the core first runs; refused once
- * the machine is sealed, and for a start later than 2200-01-01. */
+ * (May 27, 2017) when never told. Refused once the machine is sealed, and for
+ * a start later than 2200-01-01. The core's start-up code has run by the time
+ * this can be called, and read the clock as it was: a frontend gives the
+ * start to wbx_create_host_with instead. */
 void wbx_set_clock_start(mb_host *obj, uint64_t unix_seconds, mb_return *ret);
 /* Fails, and the machine is dead with the reason (wbx_get_death), when the
  * OS refuses to make the guest's written pages read-only for the baseline

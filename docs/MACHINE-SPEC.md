@@ -216,9 +216,10 @@ inputs, not savestates, so a state never needs to move between host
 implementations or across a spec version. Accordingly:
 
 - What every implementation of a spec version MUST agree on (so behavior is
-  identical): the magic strings, the ELF-hash and readonly-file-hash binding,
-  the set of pages captured (exactly the non-invisible dirty pages), and the
-  4096-byte page contents. These are the correctness-bearing parts.
+  identical): the magic strings, the ELF-hash binding (a state loads only on
+  the image it was taken on; no mounted file's bytes or hash is in a state,
+  see section 8's file-set rules), the set of pages captured (exactly the
+  non-invisible dirty pages), and the 4096-byte page contents. These are the correctness-bearing parts.
 - What is implementation-defined: the exact byte encoding of the per-page
   status and dirty arrays (the Rust reference emits its enum's in-memory bytes;
   the C port uses the explicit page_info encoding of section 2). Each host must
@@ -352,10 +353,13 @@ Implemented syscalls and their EXACT semantics:
   is EINVAL.
 - **clock_gettime(228)**: writes the clock's start, tv_sec=1495889068,
   tv_nsec=0 unless the host was told another (below), regardless of the clock
-  id; returns 0. (This start is part of the spec.) A host may be told another
-  start before the guest first runs (`wbx_set_clock_start`, 2026-10-24,
-  chimera#366): a whole second from 1970 to 2200-01-01, the same for every run
-  of a machine, so a movie still replays.
+  id; returns 0. (This start is part of the spec.) A host may be made with
+  another start (`wbx_create_host_with`, 2026-12-15), which the guest's
+  start-up code (`_start`, its static constructors) reads too, or be told
+  one after it is made and before it is sealed (`wbx_set_clock_start`,
+  2026-10-24, chimera#366), which that code has already run without: a
+  whole second from 1970 to 2200-01-01, the same for every run of a
+  machine, so a movie still replays.
 - **sysinfo(99)**: zero-fills the 112-byte struct, then totalram = 1 GiB and
   freeram = 512 MiB; returns 0. mem_unit is 1, at offset 104 - for a core
   built with guest kit revision 1 or later. A core with no revision gets the
@@ -392,7 +396,9 @@ writable file is EACCES. fd allocation is lowest-unused; open checks only
 O_ACCMODE. The open descriptors and their positions are in states (section
 6, OpenFileTable1); a writable file's bytes are not, and stay as they are
 across a load, so a core keeps data it writes in its own memory instead
-(Chimera mounts every file read-only for a machine). A writable file may
+(Chimera mounts a machine's own files - the game, its firmware, its
+settings - read-only; only a core's tool and a core window's request get a
+writable file, on the host's disk). A writable file may
 instead live on the host's disk (wbx_mount_file_path_writable, 2026-11-01,
 additive): created empty, or emptied when it is there, and written to the
 disk as the guest writes, so a large result never waits in memory; it is
@@ -407,9 +413,27 @@ guest kit's revision ("Guest kit revisions", revision 2). Fabricated stat: st_de
 S_IFREG if seekable else S_IFIFO, constant timestamps (1262304000000 s,
 500000000 ns).
 
-File-set determinism rules: every savestateable file must exist in every
-savestate or in none; all savestateable files added in the same order every run;
-save/load require no writable files mounted and the identical readonly file set.
+File-set rules for states (corrected 2026-12-15 to what the host does; the
+reference waterbox's hash binding and its refusal of states while a writable
+file is mounted were never carried over):
+- A state holds no file's bytes and no file's hash. What it holds of the
+  files is the open descriptors - each one's number, the name of the file it
+  has open and its position - and the getrandom stream's place
+  (OpenFileTable1, section 6).
+- A state may be saved, and loaded, while a writable file is mounted. The
+  file's bytes are not in the state and stay as they are across a load; a
+  descriptor open on it gets back its position, kept at the file's end when
+  the file is now shorter (unless the guest kit's revision lets a seek put
+  one past the end, "Guest kit revisions", revision 2).
+- The set of read-only files is not checked at a load. A descriptor names its
+  file by mount name, so the files may be mounted in another order; when a
+  file the state has open is not mounted, the load still succeeds, the open
+  descriptors are left as they were and the host prints a warning. A file
+  mounted under the same name with other bytes is read as it now is.
+- So a frontend that wants a state to mean the same machine mounts the same
+  files, with the same bytes, under the same names, every run. Chimera's
+  projects name each file with its SHA-1, and the states Chimera keeps
+  between sessions are filed under an identifier made from those SHA-1s.
 
 ## 9. Host<->guest transitions (observable via stability of stored pointers)
 
