@@ -2,7 +2,7 @@
  *
  * The waterbox host (Chimera) mounts a file named "settings" holding this core's
  * effective settings - the package's waterbox.config defaults overlaid with the
- * user's sync settings - as a flat JSON object of scalar values, e.g.
+ * values the project chose - as a flat JSON object of scalar values, e.g.
  *     {"initFillByte": 171, "region": "ntsc", "turbo": true}
  * These helpers read scalar values by key during the guest's Init(). They return
  * the given default when the "settings" file or the key is absent, so a core that
@@ -32,10 +32,14 @@
  * for numbers/bools, the literal) into `out`, NUL-terminated. Returns out on
  * success, or NULL if the file or key is absent. */
 /* Where the next read comes from. Normally the mounted "settings" file, which
- * holds the settings this core was STARTED with. A host that supports live
- * (non-sync) settings hands over a fresh JSON buffer instead - see
- * wbx_settings_use_buffer below - because the mounted file is fixed for the
- * lifetime of the core and cannot carry a later change. */
+ * holds the settings this core was STARTED with. Chimera starts the core
+ * again for every change of its settings (decided by Chimera's owner on
+ * 2026-12-15), so the file always holds the settings in use. The exports a
+ * core once had to take a change while it ran (GetSettingsCapacity,
+ * GetSettingsBuffer and PutSettings, which would hand over a fresh JSON
+ * buffer - see wbx_settings_use_buffer below) are no longer called by
+ * Chimera. A core that has them keeps working; a new core needs none of them,
+ * and reads its settings in Init. */
 /* One for the whole core, whichever source file asks: weak, so every file that
  * includes this shares the one definition. As statics each file had its own,
  * and a buffer handed over in PutSettings was not what another file read. */
