@@ -23,6 +23,14 @@ foreach t : unit_tests
   endif
   test(t, exe, suite: 'unit', timeout: limit,
     env: intel_mac_tripguard ? ['MB_TEST_FAULT_ROUNDS=300'] : [])
+  # test_delta again as if the host's page were 16 KiB (four machine pages
+  # to one, as on Apple silicon), which miniBox's own build can pretend
+  # (MB_HOST_PAGE, memblock.c): Linux CI then holds the grouped path of the
+  # refused-protection cases too, which first failed only on the Mac
+  # (2026-12-15).
+  if t == 'test_delta'
+    test('test_delta-grouped', exe, suite: 'unit', timeout: limit, env: ['MB_HOST_PAGE=16384'])
+  endif
 endforeach
 
 # waterbox_slots.h is guest-kit C that compiles on the host too, which is how

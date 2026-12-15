@@ -1201,9 +1201,13 @@ static void test_a_refused_hold_stops_the_block(void) {
  * ends the machine if it is refused again). Here a written page the guest
  * made read-only is made writable again, and the OS refuses. */
 static void test_a_refused_release_is_not_a_refused_hold(void) {
-	mb_block *b = sealed(0x20000);
-	gp(b, 0x7000)[0] = 1;                       /* page 7: dirty */
-	mb_range seven = { b->addr.start + 0x7000, 0x1000 };
+	mb_block *b = sealed(0x40000);
+	/* a whole host page (a group of machine pages where the host's page is
+	 * larger), so that what is asked of the system is what this page asks */
+	const uintptr_t group = (uintptr_t)mb_group_pages() * MB_PAGESIZE;
+	const uintptr_t at = group > 0x10000 ? group : 0x10000;
+	for (uintptr_t o = 0; o < group; o += MB_PAGESIZE) gp(b, at + o)[0] = 1;   /* dirty */
+	mb_range seven = { b->addr.start + at, group };
 	CHECK_EQ(mb_block_mprotect(b, seven, MB_PROT_R), 0);
 	mb_pal_protect_refusals = 1;
 	CHECK_EQ(mb_block_mprotect(b, seven, MB_PROT_RW), 0);
@@ -1257,14 +1261,19 @@ static void test_a_refused_hold_in_a_load_stops_the_block(void) {
  * the next epoch fails (2026-12-15). Broken on purpose: with only pages the
  * guest may write counted (the first rule), the epoch succeeds. */
 static void test_a_refused_read_only_change_of_the_core_stops_the_block(void) {
-	mb_block *b = sealed(0x20000);
+	mb_block *b = sealed(0x40000);
+	/* a whole host page: where the host's page holds several machine pages,
+	 * a read-only page whose neighbours there are writable was never made
+	 * read-only, so the case is the group's */
+	const uintptr_t group = (uintptr_t)mb_group_pages() * MB_PAGESIZE;
+	const uintptr_t at = group > 0x10000 ? group : 0x10000;
 	CHECK_EQ(mb_block_epoch_begin(b), 0);
-	gp(b, 0x8000)[0] = 1;                       /* page 8: written this frame */
-	mb_range eight = { b->addr.start + 0x8000, 0x1000 };
+	for (uintptr_t o = 0; o < group; o += MB_PAGESIZE) gp(b, at + o)[0] = 1;   /* written this frame */
+	mb_range eight = { b->addr.start + at, group };
 	mb_pal_protect_refusals = 1;
 	mb_block_mprotect(b, eight, MB_PROT_R);     /* the core's own mprotect, refused */
 	mb_pal_protect_refusals = 0;
-	CHECK(mb_range_contains(mb_block_protect_refused(b), b->addr.start + 0x8000));
+	CHECK(mb_range_contains(mb_block_protect_refused(b), b->addr.start + at));
 	CHECK(mb_block_epoch_begin(b) != 0);
 	mb_block_free(b);
 }
@@ -1272,8 +1281,12 @@ static void test_a_refused_read_only_change_of_the_core_stops_the_block(void) {
 /* A refused change of a FREE page is not counted: nothing is there to be
  * written unseen. */
 static void test_a_refused_change_of_a_free_page_is_not_kept(void) {
-	mb_block *b = sealed(0x20000);
-	mb_range nine = { b->addr.start + 0x9000, 0x1000 };
+	mb_block *b = sealed(0x40000);
+	/* a whole host page: a free page that shares one with pages in use is
+	 * rightly kept, as those pages are */
+	const uintptr_t group = (uintptr_t)mb_group_pages() * MB_PAGESIZE;
+	const uintptr_t at = group > 0x10000 ? group : 0x10000;
+	mb_range nine = { b->addr.start + at, group };
 	mb_pal_protect_refusals = 1;
 	CHECK_EQ(mb_block_munmap(b, nine), 0);
 	mb_pal_protect_refusals = 0;

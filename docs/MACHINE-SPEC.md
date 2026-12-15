@@ -276,7 +276,9 @@ soft spot there): a state of another sealed baseline is refused before any
 memory moves. A load refused before any memory moved (the magics, the ELF
 hash, the block's hash and address) leaves the machine as it was; a load that
 fails after that has a mix of two machines, and poisons the instance: it is
-dead, as after a crash, until a state loads (2026-10-18).
+dead, as after a crash, until a state loads (2026-10-18) - except a machine
+ended by a refused protection change, which no load revives ("A broken guest
+ends the machine", 2026-12-15).
 
 ## 7. Syscall surface (observable)
 
@@ -711,16 +713,21 @@ can do to the process that hosts it.
   making read-only again a page the guest may write so that its next write
   is seen (the seal's baseline, a frame's epoch, a planned state, a load
   holding again the pages it made clean), or the guest's own mprotect to
-  read-only or no access. The page may have stayed writable (and Linux may
-  change part of a range and not the rest), so a write to it could be missed
-  by every state and delta after, and by the guest's own fault handler. The
-  first such refusal is kept. The seal then fails, which refuses the machine
-  as it opens; from then on an epoch, a planned state (which then asks for
-  no room: the state size is 0), a delta, a state, a state load and a delta
-  applied all fail - a load before it touches memory - and the machine is
-  dead with the reason (wbx_get_death), which says how to raise the limit on
-  Linux. It stays dead in that process: no load brings it back, since the
-  pages' protection is not known again, and the reason stays this one. A
+  read-only or no access. Where a host page holds several machine pages, it
+  is what each group of them wants that is judged, not what the OS was asked
+  (on Apple silicon a group that wants RWX is asked RX or RW). The page may
+  have stayed writable (and Linux may change part of a range and not the
+  rest), so a write to it could be missed by every state and delta after,
+  and by the guest's own fault handler. The first such refusal is kept. The
+  seal then fails, which refuses the machine as it opens; a guest's own
+  mmap, mremap, mprotect, munmap or madvise that caused one ends the guest
+  in that call; and from then on an epoch, a planned state (which then asks
+  for no room: the state size is 0), a delta, a state, a state load and a
+  delta applied all fail - a load before it touches memory - and the machine
+  is dead with the reason (wbx_get_death), which in a Linux build says to
+  raise vm.max_map_count. That machine stays dead: no load brings it back,
+  since the pages' protection is not known again, and the reason stays this
+  one. A new machine, as opening the project again makes, starts clean. A
   load whose own refreshes were refused fails with this reason, not as a
   load that stopped half way. A refused change TO a writable protection is
   not kept: the page stays read-only, its write faults, and the fault

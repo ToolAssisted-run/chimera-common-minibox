@@ -373,26 +373,43 @@ uint64_t mb_host_activity(mb_host *h) { return mb_work(&h->context); }
 
 void mb_host_count_work_from(mb_host *h, const uint64_t *counter) { h->context.extra_work = counter; }
 
+/* The reason a machine ends with when the OS refused to make pages in use
+ * read-only (memblock.c, protect_refused): what happened, and what to do.
+ * The limit on memory maps is Linux's, so only a Linux build names it; it
+ * names no number to set, as the distributions' defaults differ and one may
+ * already be what a number here would say. At most 249 bytes with the
+ * longest count and address, so it fits the 256 of an error and the 512 of
+ * a death. */
+static void protection_refused_reason(const mb_range r, char *why, size_t n) {
+	snprintf(why, n,
+	         "the system refused a memory protection change that tracking the core's writes needed"
+	         " (%zu pages at %p)."
+#if defined(__linux__)
+	         " On Linux, raise the limit vm.max_map_count (sudo sysctl -w vm.max_map_count=<larger>)"
+	         " and open the project again",
+#else
+	         " Open the project again",
+#endif
+	         (size_t)(r.size >> MB_PAGESHIFT), (void *)r.start);
+}
+
 /* The OS refused to make pages read-only that are in use, so their writes
  * may go unseen and no state or delta of this machine can be trusted, nor a
  * state loaded onto it (memblock.c, protect_refused). The machine ends with
  * the reason, as when the fault handler is refused (owner's rule of
  * 2026-10-18, a broken core ends its machine; for these, 2026-12-15), and
- * stays dead: no load brings it back, and the reason given is this one
- * whatever ended it first. The reason says what to do, and fits in the
- * 256 bytes of an error and the 512 of a death. True when that is so, with
- * the reason in errbuf too. */
+ * stays dead: no load brings THIS machine back (a new machine, as opening
+ * the project again makes, starts clean), and the reason given is this one
+ * whatever ended it first. True when that is so, with the reason in errbuf
+ * too. */
 static bool end_if_protection_refused(mb_host *h, char *errbuf, size_t errlen) {
 	const mb_range r = mb_block_protect_refused(h->block);
 	if (r.size == 0) return false;
 	char why[256];
-	snprintf(why, sizeof why,
-	         "the system refused a memory protection change that tracking the core's writes needed"
-	         " (%zu pages at %p). On Linux, raise the limit on memory maps"
-	         " (sudo sysctl -w vm.max_map_count=1048576) and open the project again",
-	         (size_t)(r.size >> MB_PAGESHIFT), (void *)r.start);
+	protection_refused_reason(r, why, sizeof why);
 	if (errbuf != NULL && errlen != 0) snprintf(errbuf, errlen, "%s", why);
-	const bool said = h->context.dead && strcmp(h->death, why) == 0;
+	/* already said, perhaps with the core's last words after it (record_death) */
+	const bool said = h->context.dead && strncmp(h->death, why, strlen(why)) == 0;
 	h->context.dead = 1;
 	if (!said) {
 		snprintf(h->death, sizeof h->death, "%s", why);
@@ -400,6 +417,21 @@ static bool end_if_protection_refused(mb_host *h, char *errbuf, size_t errlen) {
 		mb_diag("miniBox: %s\n", h->death);
 	}
 	return true;
+}
+
+/* After the guest's own mmap, mremap, mprotect, munmap or madvise: a
+ * refusal it caused (or one kept before) ends the guest there, in the call,
+ * with the same reason. Without it nothing would look until the next seal,
+ * epoch, plan, state size, delta, state or load, and with the state history
+ * off there may be none: the core would run on with a page it made
+ * read-only left writable, its own fault handler never run for it
+ * (2026-12-15). */
+static void die_if_protection_refused(mb_host *h) {
+	const mb_range r = mb_block_protect_refused(h->block);
+	if (r.size == 0) return;
+	char why[256];
+	protection_refused_reason(r, why, sizeof why);
+	mb_host_guest_death(&h->context, "%s", why);
 }
 
 bool mb_host_death(mb_host *h, char *out, size_t cap) {
@@ -591,6 +623,7 @@ static uintptr_t MB_SYSV dispatch_inner(uintptr_t a1, uintptr_t a2, uintptr_t a3
 			 * knowable. mb_block_mmap has already said what the arena looked
 			 * like; this adds the caller. */
 			if (res < 0 && r.size > h->layout.mmap_arena.size) diag_guest_callers(h);
+			die_if_protection_refused(h);
 			return res < 0 ? serr((int)-res) : sok(res);
 		}
 		case NR_mremap: {
@@ -602,6 +635,7 @@ static uintptr_t MB_SYSV dispatch_inner(uintptr_t a1, uintptr_t a2, uintptr_t a3
 				if ((a4 & MREMAP_FIXED) != 0) return serr(EINVAL);
 				res = mb_block_mremap_maymove(h->block, r, a3, h->layout.mmap_arena, (a4 & MREMAP_MAYMOVE) != 0);
 			} else res = mb_block_mremap(h->block, r, a3, h->layout.mmap_arena);
+			die_if_protection_refused(h);
 			return res < 0 ? serr((int)-res) : sok(res);
 		}
 		/* mprotect, munmap and madvise round an unaligned length up to a page,
@@ -612,6 +646,7 @@ static uintptr_t MB_SYSV dispatch_inner(uintptr_t a1, uintptr_t a2, uintptr_t a3
 			if (a2 > UINTPTR_MAX - 0xFFF) return serr(EINVAL);
 			mb_range r = { a1, (a2 + 0xFFF) & ~(uintptr_t)0xFFF };
 			int res = mb_block_mprotect(h->block, r, prot);
+			die_if_protection_refused(h);
 			return res ? serr(-res) : sok(0);
 		}
 		case NR_munmap: {
@@ -619,11 +654,11 @@ static uintptr_t MB_SYSV dispatch_inner(uintptr_t a1, uintptr_t a2, uintptr_t a3
 			mb_range r = { a1, (a2 + 0xFFF) & ~(uintptr_t)0xFFF };
 			/* a thread freeing the stack it is standing on: hold it until it exits */
 			if (mb_threads_hold_stack_unmap(h->threads, r)) return sok(0);
-			int res = mb_block_munmap(h->block, r); return res ? serr(-res) : sok(0);
+			int res = mb_block_munmap(h->block, r); die_if_protection_refused(h); return res ? serr(-res) : sok(0);
 		}
 		case NR_madvise:
 			if (a3 == MADV_DONTNEED) { if (a2 > UINTPTR_MAX - 0xFFF) return serr(EINVAL);
-				mb_range r = { a1, (a2 + 0xFFF) & ~(uintptr_t)0xFFF }; int res = mb_block_madvise_dontneed(h->block, r); return res ? serr(-res) : sok(0); }
+				mb_range r = { a1, (a2 + 0xFFF) & ~(uintptr_t)0xFFF }; int res = mb_block_madvise_dontneed(h->block, r); die_if_protection_refused(h); return res ? serr(-res) : sok(0); }
 			return sok(0);
 		case NR_brk: {
 			mb_range arena = h->layout.sbrk; uintptr_t old = h->program_break, res;

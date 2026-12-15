@@ -192,7 +192,9 @@ void wbx_get_page_data(mb_host *obj, uintptr_t index, mb_return *ret);
  * something the host does not provide - and why, as one line for a person.
  * ret->data is 1 for a dead machine and 0 for a live one; `out` receives the
  * reason (empty while alive), cut to `cap`. A dead machine returns 0 from
- * every call into it and runs nothing, until wbx_load_state revives it. */
+ * every call into it and runs nothing, until wbx_load_state revives it - except
+ * a machine ended by a refused protection change, which no load revives
+ * (MACHINE-SPEC, "A broken guest ends the machine"; 2026-12-15). */
 void wbx_get_death(mb_host *obj, char *out, uintptr_t cap, mb_return *ret);
 /* Stopping a guest that does not come back (2026-10-19). wbx_stop_from_here
  * names the calling thread as the one that will call into the guest (call it

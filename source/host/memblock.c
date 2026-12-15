@@ -899,6 +899,8 @@ static mb_prot os_prot(const mb_block *b, size_t first, mb_prot prot) {
 }
 
 static void protect_refused(mb_block *b, mb_range r, mb_prot prot, size_t first, size_t end);
+static void say_protect_refused(mb_block *b, mb_range r);
+static void keep_protect_refused(mb_block *b, mb_range r, mb_prot prot, size_t first, size_t end);
 
 /* The grouped refresh: every host page touching [pstart, pstart+pcount),
  * protected for its whole group and coalesced into runs. Linux only in
@@ -916,7 +918,13 @@ static void refresh_groups(mb_block *b, size_t pstart, size_t pcount) {
 		/* the block's last host page may run past its last machine page; the
 		 * OS mapped it whole, so protecting it whole is what it can do */
 		const mb_range r = group_range(b, g, h);
-		if (mb_pal_protect(r, prot) != 0) protect_refused(b, r, prot, g, h);
+		if (mb_pal_protect(r, prot) != 0) {
+			/* judged by what each group WANTS, not by what the OS was asked:
+			 * on Apple silicon os_prot asks RX of a group that wants RWX and
+			 * holds nothing, and a refused RX there loses no write (2026-12-15) */
+			say_protect_refused(b, r);
+			for (size_t q = g; q < h; q += n) keep_protect_refused(b, r, group_native_prot(b, q), q, q + n);
+		}
 		g = h;
 	}
 }
@@ -987,6 +995,11 @@ static void say_protect_refused(mb_block *b, mb_range r) {
  * machine if it is refused again (tripguard.c, trip). */
 static void protect_refused(mb_block *b, mb_range r, mb_prot prot, size_t first, size_t end) {
 	say_protect_refused(b, r);
+	keep_protect_refused(b, r, prot, first, end);
+}
+
+/* The rule alone (above), for pages [first, end) that wanted `prot`. */
+static void keep_protect_refused(mb_block *b, mb_range r, mb_prot prot, size_t first, size_t end) {
 	if (b->protect_refused.size != 0 || prot_writable(prot)) return;
 	for (size_t k = first; k < end && k < b->npages; k++) {
 		const mb_page *p = &b->pages[k];
@@ -2545,6 +2558,7 @@ static bool epoch_tracks(const mb_page *p) {
  * fault once more. */
 static int epoch_begin_impl(mb_block *b) {
 	if (!b->sealed) return -EINVAL;
+	if (b->protect_refused.size != 0) return -ENOMEM;   /* already refused: no walk (protect_refused) */
 	epoch_forget(b);
 	b->epoch_active = true;   /* before the refresh below: it reads the holds */
 	b->epoch_no++;

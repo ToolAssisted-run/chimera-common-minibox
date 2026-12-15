@@ -237,10 +237,12 @@ typedef struct mb_block {
 	bool load_touched;
 	bool swapped_in;
 	uint8_t said_protect_refused;   /* times refresh_range told the log (at most 8) */
-	/* The first run of pages the OS refused to make read-only while the
-	 * guest may write them (size 0: none). Such a page may stay writable, so
-	 * its next write is never seen; from then on the block gives no seal,
-	 * no epoch, no planned state, no delta and no state (mb_block_protect_refused). */
+	/* The first run of pages the OS refused a protection that is not
+	 * writable, with a page in use in it (size 0: none): a hold, or the
+	 * guest's own read-only or no-access change. Such a page may stay
+	 * writable, so its next write is never seen; from then on the block gives
+	 * no seal, epoch, planned state, state size, delta or state, and takes no
+	 * load or delta (memblock.c, protect_refused; mb_block_protect_refused). */
 	mb_range protect_refused;
 	bool active;
 	uint8_t hash[32];
@@ -464,11 +466,14 @@ int mb_block_delta_compose(mb_read_cb ra, uintptr_t uda, mb_read_cb rb, uintptr_
 void mb_block_epoch_clear(mb_block *b);
 /* how many pages the open epoch has touched (for budgeting and for tests) */
 size_t mb_block_epoch_page_count(const mb_block *b);
-/* The run of pages whose protection change the OS refused while the guest may
- * write them, or size 0. Once it is set, the writes to those pages may go
- * unseen, so mb_block_seal, mb_block_epoch_begin, mb_block_state_plan,
- * mb_block_delta_save and mb_block_save_state fail, and the host ends the
- * machine with the reason (MACHINE-SPEC, "A broken guest ends the machine"). */
+/* The run of pages the OS refused a protection that is not writable, with a
+ * page in use in it (a hold, or the guest's own read-only or no-access
+ * change), or size 0. Once it is set, the writes to those pages may go
+ * unseen, so mb_block_seal, mb_block_epoch_begin, mb_block_state_size (0),
+ * mb_block_state_plan, mb_block_delta_save, mb_block_save_state,
+ * mb_block_load_state and mb_block_delta_apply fail, and the host ends the
+ * machine with the reason - in the guest's own system call when that made
+ * the change (MACHINE-SPEC, "A broken guest ends the machine"). */
 mb_range mb_block_protect_refused(const mb_block *b);
 
 /* ---- tripguard.c ---- */
