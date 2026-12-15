@@ -835,6 +835,31 @@ static void test_pieces_go_back(void) {
 		CHECK(b->pages[2 * per].uncommitted);
 		CHECK(!committed_at(b->mirror.start + 2 * piece));
 		CHECK_EQ(b->nread_views, views_before);
+		/* across the border of a piece with memory (the first) and one given
+		 * back (the second), from an odd address inside a page: the first
+		 * piece's bytes, then zeros, and the second piece stays given back */
+		for (int k = 0; k < 16; k++) gp(b, piece - 0x10)[k] = (uint8_t)(k + 1);
+		memset(copy, 0xee, 0x40);
+		CHECK_EQ(mb_block_read_copy(b, b->addr.start + piece - 0xf, 0x20, copy), 0);
+		CHECK_EQ(copy[0], 2);
+		CHECK_EQ(copy[14], 16);
+		CHECK_EQ(copy[15], 0);
+		CHECK_EQ(copy[31], 0);
+		CHECK_EQ(copy[32], 0xee);                    /* nothing past the length */
+		CHECK(b->pages[per].uncommitted);
+		CHECK(!committed_at(b->mirror.start + piece));
+		/* pages never touched, in a piece never made (the fifth): zeros, and
+		 * the piece is still not made */
+		const size_t fifth = 4 * per + 3;
+		CHECK(b->pages[fifth].uncommitted);
+		memset(copy, 0xee, 0x2000);
+		CHECK_EQ(mb_block_read_copy(b, b->addr.start + 4 * piece + 0x3001, 0x1fff, copy), 0);
+		CHECK_EQ(copy[0], 0);
+		CHECK_EQ(copy[0x1ffe], 0);
+		CHECK_EQ(copy[0x1fff], 0xee);
+		CHECK(b->pages[fifth].uncommitted);
+		CHECK(!committed_at(b->mirror.start + 4 * piece + 0x3000));
+		CHECK_EQ(b->nread_views, views_before);
 		free(copy);
 	}
 	/* read views of the fourth piece, page after page: one entry */

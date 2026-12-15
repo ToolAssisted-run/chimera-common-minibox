@@ -183,9 +183,13 @@ void wbx_guest_read_view(mb_host *obj, uintptr_t addr, uintptr_t len, mb_return 
  * frontend that keeps no pointer: Lua, RAM Watch, any read that is over once
  * the bytes are copied. Nothing is remembered and no memory is given to
  * anything: on Windows a block over 4 GiB keeps no piece back from the OS for
- * it, as a read view's pointer does (2026-12-15), and a page with no memory
- * behind it reads as zeros. ret->data is len; an error when the range is not
- * the guest's memory. */
+ * it, unlike a read view's pointer, which keeps the pieces under it
+ * (2026-12-15), and a page with no memory behind it reads as zeros. `dest`
+ * must be the caller's own memory, never the guest's: on such a block the
+ * copy writes it while holding the lock that tracks the guest's writes, so a
+ * dest in a tracked guest page would fault with that lock held and end the
+ * process. ret->data is len; an error when the range is not the guest's
+ * memory. */
 void wbx_guest_read_copy(mb_host *obj, uintptr_t addr, uintptr_t len, void *dest, mb_return *ret);
 void wbx_get_page_data(mb_host *obj, uintptr_t index, mb_return *ret);
 /* Whether the guest has died - aborted, halted, faulted, exited, or asked for
