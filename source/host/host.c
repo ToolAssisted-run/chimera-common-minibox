@@ -1639,9 +1639,10 @@ int mb_host_save_state(mb_host *h, mb_write_cb w, uintptr_t ud, char *errbuf, si
 	if (!h->sealed) { snprintf(errbuf, errlen, "Not sealed!"); return -1; }
 	bool was_active = h->active; mb_host_activate(h);
 	int rc = -1;
-	/* Phase 1 FS is fixed (mounted files only, no per-file dynamic state churn):
-	 * the memory block carries all mutable machine state. FS/thread records are
-	 * placeholders matching the format's magic framing. */
+	/* The "FileSystem" record is empty, kept for the format's framing: no
+	 * file's bytes or hash is in a state (MACHINE-SPEC section 8, file-set
+	 * rules). The memory block, the thread set (mb_threads_save) and the open
+	 * descriptors (files_save, near the end) are the machine's state. */
 	if (w_all(w, ud, SAVE_START, sizeof(SAVE_START)-1)) goto done;
 	if (w_all(w, ud, "FileSystem", 10) || w_all(w, ud, "FileSystemEnd", 13)) goto done;
 	if (w_all(w, ud, &h->program_break, sizeof(h->program_break))) goto done;
