@@ -108,6 +108,23 @@ struct ChimeraGlNameMarks {
 	uint32_t high[16];   /* the highest name of each kind ever handed to it */
 };
 
+#define CHIMERA_GL_NAME_LIVE_MAGIC 0x4556494Cu /* "LIVE" */
+
+/* Extended record appending per-kind live-name bitsets in guest memory after
+ * ChimeraGlNameMarks. Embedding marks first keeps GL_OP_NAME_MARKS forward- and
+ * backward-compatible with older hosts and older cores via the byte size
+ * argument (b >= sizeof(struct ChimeraGlNameMarksLive)) with no new opcode.
+ * Bit (name & 63) of bits[kind][name >> 6] is 1 while `name` is live (made and
+ * not yet deleted), so a host can reserve only live names on a state load and
+ * return deleted holes instead of holding them as permanent stand-ins. */
+struct ChimeraGlNameMarksLive {
+	struct ChimeraGlNameMarks marks;
+	uint32_t live_magic;    /* CHIMERA_GL_NAME_LIVE_MAGIC */
+	uint32_t live_kinds;    /* how many of bits[]/words[] the guest keeps (CHIMERA_GL_NAME_KINDS) */
+	uint64_t bits[16];      /* guest pointers to uint64_t live bitsets (bit n => name n is live) */
+	uint32_t words[16];     /* length of each bitset in 64-bit words */
+};
+
 struct GlVersionArgs {
 	uint64_t out;    /* guest pointer to a char buffer */
 	uint32_t size;
