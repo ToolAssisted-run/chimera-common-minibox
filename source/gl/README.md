@@ -109,6 +109,24 @@ Now the generated `glFenceSync` wrapper raises the mark
 session and from the restored mark after a load. A name in a restored state
 is never a live fence, because every new fence gets a higher generation.
 
+## Live-name bitsets (user-decided, 2026-12-16)
+
+Cores that compile temporary shaders and delete them right after linking (or
+allocate temporary textures or framebuffers before a state save) left deleted
+names below the scalar high-water mark `high[kind]`. Because those dead
+numbers were still reserved as empty stand-ins on every load, the marks rose
+from load to load even after the core deleted all of its live objects.
+
+So the guest record passed to `GL_OP_NAME_MARKS` is now
+`struct ChimeraGlNameMarksLive`, which starts with `struct ChimeraGlNameMarks`
+and appends per-kind guest pointers to 64-bit-word bitsets (`bits[]`,
+`words[]`, tagged by `CHIMERA_GL_NAME_LIVE_MAGIC`). `NAME_MAKERS` sets each
+allocated name's bit and `NAME_DELETERS` (`glDelete*`) clears it and shrinks
+`high[kind]` when the highest live name is deleted. Older hosts check
+`b >= sizeof(struct ChimeraGlNameMarks)` and read only `marks`; newer hosts
+check `b >= sizeof(struct ChimeraGlNameMarksLive)` and free deleted holes
+immediately when restoring a fresh context.
+
 ## The compatibility profile (user-decided, 2026-12-08)
 
 The bridge's context is the core profile, 3.3 or later, unless a core asks

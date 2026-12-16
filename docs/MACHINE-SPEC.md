@@ -606,7 +606,12 @@ it keeps (`kinds`); a guest built before keeps 10, and its states read as
 they did. From 2026-12-12 a guest keeps 13 marks: the thirteenth
 (`CHIMERA_GL_NAME_SYNC`) is not a kind of name but the highest generation of
 a fence name it was handed (source/gl/README.md). A guest built before keeps
-12, and the host names its fences as it did.
+12, and the host names its fences as it did. From 2026-12-16 the guest passes
+`struct ChimeraGlNameMarksLive` (which begins with `struct ChimeraGlNameMarks`
+and appends `live_magic`, `live_kinds`, and guest-memory live-name bitsets
+maintained on both creation and `glDelete*` calls); older hosts and older
+cores stay compatible through the byte length passed to `GL_OP_NAME_MARKS`
+(user-decided, 2026-12-16).
 
 ## Guest fault forwarding (spec v2.1)
 
